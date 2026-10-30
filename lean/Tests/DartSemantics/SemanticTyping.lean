@@ -46,7 +46,7 @@ def verify : SemanticParams SimpleType := ⟨.verify, getterImpl⟩
 @[instance_reducible]
 def trust : SemanticParams SimpleType := ⟨.trust, getterImpl⟩
 
-def x : Variable := ⟨"x", ObjectQ⟩
+def x : Variable := { name := "x", type := ObjectQ }
 
 /-- A promotable property whose static type is `Object?`. -/
 def f : Property := ⟨"_f", ObjectQ, true⟩
@@ -77,6 +77,19 @@ example (σ : State) (bindings : List (Variable × Loc)) (hb : BindingsOk σ bin
       (fun o _ => OutcomeOk Null o) :=
   nullCheckThenRead_safe (GF := DartS SimpleType) (U := Object) typeLaws (by decide) σ bindings
     hb hx hf
+
+def y : Variable := { name := "y", type := ObjectQ }
+
+/--
+With promotion checks, `{ x as int; x = y; x }` is safe whenever `x` and `y` hold values that
+satisfy `Object?`: the last read of `x` is demoted to `Object?` by the assignment, and passes its
+promotion check.
+-/
+example (σ : State) (bindings : List (Variable × Loc)) (hb : BindingsOk σ bindings)
+    (hx : FactHolds σ bindings (.var x ObjectQ)) (hy : FactHolds σ bindings (.var y ObjectQ)) :
+    adequate .NotStuck ((castAssignRead x ObjectQ int y ObjectQ).bindVariables bindings) σ
+      (fun o _ => OutcomeOk Null o) :=
+  castAssignRead_safe (GF := DartS SimpleType) rfl le_rfl le_rfl σ bindings hb hx hy
 
 end Verify
 
