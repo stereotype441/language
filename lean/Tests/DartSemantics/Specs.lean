@@ -321,6 +321,136 @@ example (ℓ ℓo : Loc) (fs : List (String × Loc)) :
   iapply HΦ
   iexact Hl
 
+
+/-! ### Strings, constants and `==` -/
+
+/--
+`{ Object? x; x = "a"; x; }` completes normally: the read of `x`, which holds a string, gets the
+string's dynamic type from its header (see `dart_dynamic_type`).
+-/
+example : ⊢@{IProp GF} WP (LoweredExpr.block (τ := SimpleType)
+    [.declare x ObjectQ true, .variableSet x (.constant (.string [97])), .var x ObjectQ])
+    {{ o, ⌜o = DartLang.Outcome.normal .null⌝ }} := by
+  iintro
+  wp_alloc ℓx Hx
+  wp_pures
+  wp_const ℓs Hs Hic
+  wp_store Hx
+  wp_pures
+  wp_load Hx
+  wp_pures
+  ipureintro
+  trivial
+
+/-- Constants that are the null object, a boolean or an integer evaluate to themselves. -/
+example : ⊢@{IProp GF} WP (LoweredExpr.block (τ := SimpleType)
+    [.constant .null, .constant (.bool true), .constant (.int 3)])
+    {{ o, ⌜o = DartLang.Outcome.normal .null⌝ }} := by
+  iintro
+  wp_pures
+  ipureintro
+  trivial
+
+/-- The same, for one constant, with the law `wp_constant_prim` applied by hand. -/
+example : ⊢@{IProp GF} WP (LoweredExpr.constant (τ := SimpleType) (.int 3))
+    {{ o, ⌜o = DartLang.Outcome.normal (.int 3)⌝ }} := by
+  iintro
+  iapply wp_constant_prim rfl
+  inext
+  ipureintro
+  rfl
+
+/-- `Expect.equals("a", "b")` fails: the strings' code units are different. -/
+example : ⊢@{IProp GF} WP (LoweredExpr.checkEq (τ := SimpleType) (.constant (.string [97]))
+    (.constant (.string [98])))
+    {{ o, ⌜o = DartLang.Outcome.throwing (.error .expectFailed)⌝ }} := by
+  iintro
+  wp_pures
+  wp_const ℓa Ha Hica
+  wp_pures
+  wp_const ℓb Hb Hicb
+  iapply wp_checkEq_string_fail (cu₁ := [97]) (cu₂ := [98]) (by decide)
+  iframe Ha Hb
+  inext
+  ipureintro
+  rfl
+
+/--
+`"a" == null` is `false`: a string is unequal to the null object, without running user code
+(`PrimEq.string_prim`, and the general law `wp_primEq_gen`).
+-/
+example : ⊢@{IProp GF} WP (LoweredExpr.primEq (τ := SimpleType) (.constant (.string [97])) .null)
+    {{ o, ⌜o = DartLang.Outcome.normal (.bool false)⌝ }} := by
+  iintro
+  wp_pures
+  wp_const ℓa Ha Hic
+  wp_pures
+  iapply wp_primEq_gen
+  isplitr
+  · iapply PrimEq.string_prim rfl $$ Ha
+  inext
+  ipureintro
+  rfl
+
+/--
+For an instance of a class at `ℓ` (whose header is `Hh`), `c == null` is `false`, and so is
+`1 == c`: `==` with the null object is `identical`, and `int`'s `==` is false for an instance of
+another class, so the instance's `operator ==` isn't called (`PrimEq.inst_null` and
+`PrimEq.prim_inst`).
+-/
+example (ℓ : Loc) :
+    ℓ ↦{.discard} (.object "C" Object [] : Cell) ⊢@{IProp GF}
+      WP (LoweredExpr.cond (τ := SimpleType) (.primEq (.val (.obj ℓ)) .null) (.int 0)
+        (.primEq (.int 1) (.val (.obj ℓ))) bool)
+      {{ o, ⌜o = DartLang.Outcome.normal (.bool false)⌝ }} := by
+  iintro #Hh
+  wp_pures
+  iapply wp_primEq_gen
+  isplitr
+  · iapply PrimEq.inst_null $$ Hh
+  inext
+  wp_pures
+  iapply wp_primEq_gen
+  isplitr
+  · iapply PrimEq.prim_inst rfl $$ Hh
+  inext
+  ipureintro
+  rfl
+
+/--
+`Expect.equals(c, null)` fails, for an instance of a class at `ℓ` (`wp_checkEq_fail_gen`).
+-/
+example (ℓ : Loc) :
+    ℓ ↦{.discard} (.object "C" Object [] : Cell) ⊢@{IProp GF}
+      WP (LoweredExpr.checkEq (τ := SimpleType) (.val (.obj ℓ)) .null)
+      {{ o, ⌜o = DartLang.Outcome.throwing (.error .expectFailed)⌝ }} := by
+  iintro #Hh
+  wp_pures
+  iapply wp_checkEq_fail_gen
+  isplitr
+  · iapply PrimEq.inst_null $$ Hh
+  inext
+  ipureintro
+  rfl
+
+/--
+A new string isn't the canonical object of a constant, even with the same code units:
+`!identical("a", "${"a"}")` (`IsConst.ne_fresh`).
+-/
+example : ⊢@{IProp GF} WP (LoweredExpr.identical (τ := SimpleType) (.constant (.string [97]))
+    (.concat [.constant (.string [97])]))
+    {{ o, ⌜o = DartLang.Outcome.normal (.bool false)⌝ }} := by
+  iintro
+  wp_pures
+  wp_const ℓa Ha Hic
+  wp_pures
+  wp_const ℓa' Ha' Hic'
+  wp_concat [[97]] ℓn Hn Hf
+  ihave %hne := IsConst.ne_fresh (τ := SimpleType) (GF := GF) $$ [$Hic $Hf]
+  wp_pures
+  ipureintro
+  simp [hne]
+
 end DartSemantics.Tests.Specs
 
 namespace DartSemantics.Tests.Specs.Generic
