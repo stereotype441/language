@@ -512,6 +512,124 @@ example (h : P.assertsEnabled = true) :
   ipureintro
   trivial
 
+
+/-! ### Blocks with a value -/
+
+/-- A local variable `y` of type `int`. -/
+def yInt : Variable := { name := "y", type := int }
+
+/-- A local variable `t` of type `int`, as the CFE's lowering of a cascade introduces. -/
+def tInt : Variable := { name := "t", type := int }
+
+/--
+`{ 1; 2; } => 3` runs its statements, and then evaluates to its value, `3` (`blockExprCons` and
+`blockExprNil`).
+-/
+example : ⊢@{IProp GF} WP (LoweredExpr.blockExpr (τ := SimpleType) [.int 1, .int 2] (.int 3))
+    {{ o, ⌜o = DartLang.Outcome.normal (.int 3)⌝ }} := by
+  iintro
+  wp_pures
+  ipureintro
+  trivial
+
+/-- `{ null!; 2; } => 3` throws: the exception propagates out of the block with a value. -/
+example : ⊢@{IProp GF} WP (LoweredExpr.blockExpr (τ := SimpleType) [.nullCheck .null, .int 2]
+    (.int 3)) {{ o, ⌜o = DartLang.Outcome.throwing (.error .typeError)⌝ }} := by
+  iintro
+  wp_pures
+  ipureintro
+  trivial
+
+/--
+`{ int y; y = 4; } => y` evaluates to `4`: `wp_alloc` takes the step of the declaration, and
+resolves `y` in the rest of the statements and in the value.
+-/
+example : ⊢@{IProp GF} WP (LoweredExpr.blockExpr (τ := SimpleType)
+    [.declare yInt int false, .variableSet yInt (.int 4)] (.var yInt int))
+    {{ o, ⌜o = DartLang.Outcome.normal (.int 4)⌝ }} := by
+  iintro
+  wp_alloc ℓ Hy
+  wp_pures
+  wp_store Hy
+  wp_pures
+  wp_load Hy
+  ipureintro
+  trivial
+
+/--
+`{ int y; y = 1; Expect.equals({ int y; y = 2; } => y, 2); Expect.equals(y, 1); }` completes
+normally: the block with a value declares its own `y`, which shadows the outer one, so its value
+reads the inner cell, and the outer `y` keeps its value.
+-/
+example : ⊢@{IProp GF} WP (LoweredExpr.block (τ := SimpleType)
+    [.declare yInt int false, .variableSet yInt (.int 1),
+      .checkEq (.blockExpr [.declare yInt int false, .variableSet yInt (.int 2)] (.var yInt int))
+        (.int 2),
+      .checkEq (.var yInt int) (.int 1)])
+    {{ o, ⌜o = DartLang.Outcome.normal .null⌝ }} := by
+  iintro
+  wp_alloc ℓ₁ Hy₁
+  wp_pures
+  wp_store Hy₁
+  wp_pures
+  wp_alloc ℓ₂ Hy₂
+  wp_pures
+  wp_store Hy₂
+  wp_pures
+  wp_load Hy₂
+  wp_pures
+  wp_load Hy₁
+  wp_pures
+  ipureintro
+  trivial
+
+omit hlc P in
+/-- The variables `t` and `y` are different. -/
+theorem t_ne_y : tInt ≠ yInt := by simp [tInt, yInt]
+
+/--
+`{ int y; y = 1; Expect.equals({ int t; t = 2; } => y, 1); }` completes normally: the block with a
+value declares a different variable, `t`, so its value reads the outer `y`. Resolving `y` in the
+block with a value needs to know that `t` isn't `y` (`t_ne_y`), since a declaration of `y` there
+would shadow it.
+-/
+example : ⊢@{IProp GF} WP (LoweredExpr.block (τ := SimpleType)
+    [.declare yInt int false, .variableSet yInt (.int 1),
+      .checkEq (.blockExpr [.declare tInt int false, .variableSet tInt (.int 2)] (.var yInt int))
+        (.int 1)])
+    {{ o, ⌜o = DartLang.Outcome.normal .null⌝ }} := by
+  iintro
+  wp_alloc ℓy Hy
+  simp only [t_ne_y, ite_false]
+  wp_pures
+  wp_store Hy
+  wp_pures
+  wp_alloc ℓt Ht
+  wp_pures
+  wp_store Ht
+  wp_pures
+  wp_load Hy
+  wp_pures
+  ipureintro
+  trivial
+
+/--
+The shape of the CFE's lowering of a cascade, `let t = 5 in { Expect.equals(t, 5); } => t`,
+evaluates to `5`.
+-/
+example : ⊢@{IProp GF} WP (LoweredExpr.letIn (τ := SimpleType) tInt (.int 5)
+    (.blockExpr [.checkEq (.var tInt int) (.int 5)] (.var tInt int)))
+    {{ o, ⌜o = DartLang.Outcome.normal (.int 5)⌝ }} := by
+  iintro
+  wp_pures
+  wp_let ℓ Ht
+  wp_pures
+  wp_load Ht
+  wp_pures
+  wp_load Ht
+  ipureintro
+  trivial
+
 end DartSemantics.Tests.Specs
 
 namespace DartSemantics.Tests.Specs.Generic
