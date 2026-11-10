@@ -451,6 +451,67 @@ example : ⊢@{IProp GF} WP (LoweredExpr.identical (τ := SimpleType) (.constant
   ipureintro
   simp [hne]
 
+
+/-! ### Assertions -/
+
+/--
+When assertions aren't checked (`h`), `assert(null!, null!)` completes normally, evaluating neither
+its condition nor its message.
+-/
+example (h : P.assertsEnabled = false) :
+    ⊢@{IProp GF} WP (LoweredExpr.assert (τ := SimpleType) (.nullCheck .null)
+      (some (.nullCheck .null))) {{ o, ⌜o = DartLang.Outcome.normal .null⌝ }} := by
+  iintro
+  wp_pures
+  ipureintro
+  trivial
+
+/--
+When assertions are checked (`h`), `assert(true); assert(true, null!);` completes normally: a
+passing assertion doesn't evaluate its message.
+-/
+example (h : P.assertsEnabled = true) :
+    ⊢@{IProp GF} WP (LoweredExpr.block (τ := SimpleType)
+      [.assert (.bool true) none, .assert (.bool true) (some (.nullCheck .null))])
+      {{ o, ⌜o = DartLang.Outcome.normal .null⌝ }} := by
+  iintro
+  wp_pures
+  ipureintro
+  trivial
+
+/-- When assertions are checked (`h`), `assert(false)` throws. -/
+example (h : P.assertsEnabled = true) :
+    ⊢@{IProp GF} WP (LoweredExpr.assert (τ := SimpleType) (.bool false) none)
+      {{ o, ⌜o = DartLang.Outcome.throwing (.error .assertionFailed)⌝ }} := by
+  iintro
+  wp_pures
+  ipureintro
+  trivial
+
+/--
+When assertions are checked (`h`), `assert(false, 1 + 2)` evaluates its message, and then throws.
+-/
+example (h : P.assertsEnabled = true) :
+    ⊢@{IProp GF} WP (LoweredExpr.assert (τ := SimpleType) (.bool false)
+      (some (.intBin .add (some .checked) (.int 1) (.int 2))))
+      {{ o, ⌜o = DartLang.Outcome.throwing (.error .assertionFailed)⌝ }} := by
+  iintro
+  wp_pures
+  ipureintro
+  trivial
+
+/--
+When assertions are checked (`h`), `assert(false, null!)` throws the exception that evaluating its
+message throws, which propagates out of the failing assertion.
+-/
+example (h : P.assertsEnabled = true) :
+    ⊢@{IProp GF} WP (LoweredExpr.assert (τ := SimpleType) (.bool false) (some (.nullCheck .null)))
+      {{ o, ⌜o = DartLang.Outcome.throwing (.error .typeError)⌝ }} := by
+  iintro
+  wp_pures
+  ipureintro
+  trivial
+
 end DartSemantics.Tests.Specs
 
 namespace DartSemantics.Tests.Specs.Generic
@@ -478,3 +539,37 @@ example (x : DartLang.Variable (τ := τ)) (S T : τ) (hST : S ≤ T) (ℓ : Loc
   · exact hST
 
 end DartSemantics.Tests.Specs.Generic
+
+namespace DartSemantics.Tests.Specs.Concrete
+
+/-!
+A concrete choice of `SemanticParams`, whose assertions are checked: whether they are is then
+computed by `rfl`, with no hypothesis needed.
+-/
+
+open DartLang SimpleType Iris Iris.BI Iris.ProgramLogic
+
+/--
+A program with no declarations, whose assertions are checked. (`@[instance_reducible]` lets Lean
+unfold it when it's used as an instance, as it would an `instance` declaration.)
+-/
+@[instance_reducible]
+def assertsOn : SemanticParams SimpleType :=
+  ⟨.verify, fun _ => none, fun _ => none, fun _ => none, fun _ => none, fun _ => .checked, true⟩
+
+attribute [local instance] assertsOn
+
+variable {hlc : HasLC} {GF : BundledGFunctors} [DartGS SimpleType hlc GF]
+
+include hlc
+
+/-- With `assertsOn`, `{ assert(true); assert(false); }` throws. -/
+example : ⊢@{IProp GF} WP (LoweredExpr.block (τ := SimpleType)
+    [.assert (.bool true) none, .assert (.bool false) none])
+    {{ o, ⌜o = DartLang.Outcome.throwing (.error .assertionFailed)⌝ }} := by
+  iintro
+  wp_pures
+  ipureintro
+  trivial
+
+end DartSemantics.Tests.Specs.Concrete

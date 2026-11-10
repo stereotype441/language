@@ -273,6 +273,9 @@ What exists so far:
   other comparisons that don't run user code, such as with `null`). These have interpreter
   support and program-logic laws (with `IsConst` for canonical objects, `Fresh` for new strings,
   and `PrimEq` for `==`), but no typing rules yet.
+- The semantics also has assertions (`assert`, as a statement or a constructor initializer),
+  checked or not according to a parameter of the semantics (`SemanticParams.assertsEnabled`), with
+  interpreter support and program-logic laws, but no typing rules yet.
 - `Tests` has tests of the run-time subtype check and of the interpreter, specs of small programs
   proved with the program logic, a program with calls proved safe and correct (`CallSpecs`), a
   loop proved correct (`LoopSpecs`), a program with an object and one with an overriding method
