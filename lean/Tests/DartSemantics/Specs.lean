@@ -64,13 +64,12 @@ example : ⊢@{IProp GF} WP (LoweredExpr.check (τ := SimpleType) .isNull (.bool
 /--
 The body `{ return 1; 2; }` of a running call (`frame`) makes the call complete normally with `1`:
 the return propagates out of the block, and `wp_frame` turns it into completing normally.
+`wp_pures` steps into the body, and back out of the call once the body has completed.
 -/
 example : ⊢@{IProp GF} WP (LoweredExpr.frame (τ := SimpleType) (.block [.ret (.int 1), .int 2])
     int) {{ o, ⌜o = DartLang.Outcome.normal (.int 1)⌝ }} := by
   iintro
-  refine DartSemantics.tac_wp_frame ?_
   wp_pures
-  inext
   ipureintro
   trivial
 
@@ -102,6 +101,37 @@ example : ⊢@{IProp GF} WP (LoweredExpr.labeled (τ := SimpleType) "L" (.block 
   ipureintro
   trivial
 
+/--
+`L: { C: { break L; } 1; }` completes normally: `break L` propagates out of the inner labeled
+statement `C` (whose label `wp_pures` sees is different), and skips the rest of `L`.
+-/
+example : ⊢@{IProp GF} WP (LoweredExpr.labeled (τ := SimpleType) "L"
+    (.block [.labeled "C" (.brk "L"), .int 1]))
+    {{ o, ⌜o = DartLang.Outcome.normal .null⌝ }} := by
+  iintro
+  wp_pures
+  ipureintro
+  trivial
+
+/--
+`while (true) { break; }` completes normally. In the lowered form, the loop's body is inside the
+labeled statement `C` (which `continue` would break out of), and the `break` breaks out of the
+labeled statement `L` around the loop, through `C`. The loop invariant is trivial: the body never
+completes normally.
+-/
+example : ⊢@{IProp GF} WP (LoweredExpr.labeled (τ := SimpleType) "L"
+    (.loop (.cond (.bool true) (.labeled "C" (.block [.brk "L"])) (.brk "L") Null)))
+    {{ o, ⌜o = DartLang.Outcome.normal .null⌝ }} := by
+  iintro
+  wp_pures
+  wp_loop_inv iprop(True)
+  · ipureintro
+    trivial
+  · iintro -
+    wp_pures
+    ipureintro
+    trivial
+
 /-- `-(2 * 3) < 1 + 2` evaluates to `true`, in any integer mode, here `checked`. -/
 example : ⊢@{IProp GF} WP (LoweredExpr.intBin (τ := SimpleType) .lt (some .checked)
     (.intNeg (some .checked) (.intBin .mul (some .checked) (.int 2) (.int 3)))
@@ -131,7 +161,7 @@ def b : Variable := { name := "b", type := bool }
 
 /--
 `{ bool b = true; while (b) { b = false; } }` completes normally. The loop is proved with the loop
-invariant rule (`tac_wp_loop_inv`): the invariant is that `b` holds some boolean.
+invariant rule (the `wp_loop_inv` tactic): the invariant is that `b` holds some boolean.
 -/
 example : ⊢@{IProp GF} WP (LoweredExpr.block (τ := SimpleType)
     [.declare b bool false, .variableSet b (.bool true),
@@ -142,7 +172,7 @@ example : ⊢@{IProp GF} WP (LoweredExpr.block (τ := SimpleType)
   wp_pures
   wp_store Hl
   wp_pures
-  refine DartSemantics.tac_wp_loop_inv iprop(∃ v, ℓ ↦ (.val (.bool v) : Cell)) ?_ ?_
+  wp_loop_inv iprop(∃ v, ℓ ↦ (.val (.bool v) : Cell))
   · iexists true
     iexact Hl
   · iintro ⟨%v, Hl⟩
