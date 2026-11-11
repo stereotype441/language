@@ -1,5 +1,6 @@
 module
 public import DartLang.Lowered
+public import DartLang.PrettyPrint
 
 /-!
 # Resolving variables to heap cells
@@ -144,3 +145,7 @@ public def LoweredExpr.bindVariables (bindings : List (Variable × Loc)) (m : Lo
   bindings.foldl (fun m (x, ℓ) => m.resolve x ℓ) m
 
 end DartLang
+
+-- Display applications of `resolve` and `bindVariables` in field notation, such as
+-- `m.resolve x ℓ` (see `DartLang.PrettyPrint`).
+pp_receiver_notation DartLang.LoweredExpr.resolve DartLang.LoweredExpr.bindVariables
