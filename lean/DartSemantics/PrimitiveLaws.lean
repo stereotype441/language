@@ -1,5 +1,6 @@
 module
 public import DartSemantics.GhostState
+public import DartSemantics.TidyAttr
 public import Iris.ProgramLogic.EctxLifting
 -- iris-lean's `EctxLifting.lean` doesn't put its lemmas in a `public section`, so under the module
 -- system they're private to that module. `import all` makes them visible here.
@@ -1551,7 +1552,7 @@ completing normally with `v`, completing normally (falling off the end of the bo
 completing normally with the null object, and an exception propagates. A break can't propagate out
 of a function's body (it gets stuck there), so the body must not complete with one (`False`).
 -/
-@[expose, simp]
+@[expose, simp, dart_wp_tidy]
 public def framePost (Φ : DartLang.Outcome (τ := τ) → IProp GF) :
     DartLang.Outcome (τ := τ) → IProp GF
   | .normal _ => iprop(▷ Φ (.normal .null))
@@ -1713,7 +1714,7 @@ statement's outcome. Completing normally, or breaking out of `l`, becomes comple
 the null object; any other outcome (including a break out of another labeled statement)
 propagates.
 -/
-@[expose, simp]
+@[expose, simp, dart_wp_tidy]
 public def labeledPost (l : String) (Φ : DartLang.Outcome (τ := τ) → IProp GF) :
     DartLang.Outcome (τ := τ) → IProp GF
   | .normal _ => iprop(▷ Φ (.normal .null))
@@ -1749,7 +1750,7 @@ if the body completes normally, the invariant `I` holds again, one step later (`
 the next iteration; if it completes in any other way (by breaking out of a labeled statement, for
 example), which ends the loop, the loop's postcondition `Φ` holds of that outcome.
 -/
-@[expose, simp]
+@[expose, simp, dart_wp_tidy]
 public def loopInvPost (I : IProp GF) (Φ : DartLang.Outcome (τ := τ) → IProp GF) :
     DartLang.Outcome (τ := τ) → IProp GF
   | .normal _ => iprop(▷ I)
@@ -2163,7 +2164,7 @@ constructor's outcome. Completing normally, and a return, become completing norm
 object, and an exception propagates. A break can't propagate out of a constructor's body (it gets
 stuck there), so the body must not complete with one (`False`).
 -/
-@[expose, simp]
+@[expose, simp, dart_wp_tidy]
 public def ctorFramePost (Φ : DartLang.Outcome (τ := τ) → IProp GF) :
     DartLang.Outcome (τ := τ) → IProp GF
   | .normal _ => iprop(▷ Φ (.normal .null))

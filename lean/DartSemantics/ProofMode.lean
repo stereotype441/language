@@ -871,6 +871,33 @@ macro_rules
     | exact DartSemantics.HeadStep.assertDisabled (by first | rfl | assumption)
     | exact DartSemantics.HeadStep.assertEnabled (by first | rfl | assumption))
 
+-- The `tidy_*` rewrite rules (at the start of this file) are in the simp set `dart_wp_tidy` (see
+-- `TidyAttr.lean`), which `dart_wp_tidy` uses.
+attribute [dart_wp_tidy] DartSemantics.tidy_toExpr_normal DartSemantics.tidy_toExpr_throwing
+  DartSemantics.tidy_toExpr_returning DartSemantics.tidy_toExpr_breaking
+  DartSemantics.tidy_fill_nullCheck DartSemantics.tidy_fill_as DartSemantics.tidy_fill_is
+  DartSemantics.tidy_fill_cond DartSemantics.tidy_fill_propertyGet DartSemantics.tidy_fill_seq
+  DartSemantics.tidy_fill_variableSetAt DartSemantics.tidy_fill_call DartSemantics.tidy_fill_ret
+  DartSemantics.tidy_fill_frame DartSemantics.tidy_fill_check DartSemantics.tidy_fill_checkEqL
+  DartSemantics.tidy_fill_checkEqR DartSemantics.tidy_fill_labeled DartSemantics.tidy_fill_intBinL
+  DartSemantics.tidy_fill_intBinR DartSemantics.tidy_fill_intNeg DartSemantics.tidy_fill_primEqL
+  DartSemantics.tidy_fill_primEqR DartSemantics.tidy_fill_new DartSemantics.tidy_fill_initCtorRecv
+  DartSemantics.tidy_fill_initCtorArgs DartSemantics.tidy_fill_initFieldL
+  DartSemantics.tidy_fill_initFieldR DartSemantics.tidy_fill_propertySetL
+  DartSemantics.tidy_fill_propertySetR DartSemantics.tidy_fill_ctorFrame
+  DartSemantics.tidy_fill_methodCallRecv DartSemantics.tidy_fill_methodCallArgs
+  DartSemantics.tidy_fill_superCallRecv DartSemantics.tidy_fill_superCallArgs
+  DartSemantics.tidy_fill_superGet DartSemantics.tidy_fill_superSetL
+  DartSemantics.tidy_fill_superSetR DartSemantics.tidy_fill_checkPromotion
+  DartSemantics.tidy_fill_identicalL DartSemantics.tidy_fill_identicalR
+  DartSemantics.tidy_fill_letIn DartSemantics.tidy_fill_concat DartSemantics.tidy_fill_assertFail
+  DartSemantics.tidy_splitVals_nil DartSemantics.tidy_splitVals_val
+  DartSemantics.tidy_splitVals_cons
+
+-- Lemmas from Lean's standard library that `dart_wp_tidy` also uses.
+attribute [dart_wp_tidy] ne_eq not_false_eq_true implies_true ite_true ite_false List.map_cons
+  List.map_nil List.cons_append List.nil_append
+
 /--
 Tidy the goal after a step: reduce `Outcome.toExpr`, `EctxItem.fill`, `framePost`, `labeledPost`
 and `loopInvPost`, the list operations that plugging into a call's arguments leaves, and
@@ -878,40 +905,17 @@ beta-reduce postconditions. Comparisons of string literals (such as the labels t
 compares, for a `break` out of an inner labeled statement) are decided by Lean's built-in
 simplification procedures for them (`String.reduceEq`, `String.reduceNe` and `String.reduceBEq`),
 which `simp only` doesn't use unless they're listed.
+
+The rewrite rules are the lemmas in the simp set `dart_wp_tidy` (see `TidyAttr.lean`), which `simp`
+indexes once, as they're tagged, rather than on every call; the simplification procedures are
+listed explicitly.
 -/
 syntax "dart_wp_tidy" : tactic
 
 macro_rules
   | `(tactic| dart_wp_tidy) =>
-    `(tactic| try simp only [DartSemantics.tidy_toExpr_normal,
-      DartSemantics.tidy_toExpr_throwing, DartSemantics.tidy_toExpr_returning,
-      DartSemantics.tidy_toExpr_breaking,
-      DartSemantics.tidy_fill_nullCheck, DartSemantics.tidy_fill_as, DartSemantics.tidy_fill_is,
-      DartSemantics.tidy_fill_cond, DartSemantics.tidy_fill_propertyGet,
-      DartSemantics.tidy_fill_seq, DartSemantics.tidy_fill_variableSetAt,
-      DartSemantics.tidy_fill_call, DartSemantics.tidy_fill_ret, DartSemantics.tidy_fill_frame,
-      DartSemantics.tidy_fill_check, DartSemantics.tidy_fill_checkEqL,
-      DartSemantics.tidy_fill_checkEqR, DartSemantics.tidy_fill_labeled,
-      DartSemantics.tidy_fill_intBinL, DartSemantics.tidy_fill_intBinR,
-      DartSemantics.tidy_fill_intNeg, DartSemantics.tidy_fill_primEqL,
-      DartSemantics.tidy_fill_primEqR, DartSemantics.tidy_fill_new,
-      DartSemantics.tidy_fill_initCtorRecv, DartSemantics.tidy_fill_initCtorArgs,
-      DartSemantics.tidy_fill_initFieldL, DartSemantics.tidy_fill_initFieldR,
-      DartSemantics.tidy_fill_propertySetL, DartSemantics.tidy_fill_propertySetR,
-      DartSemantics.tidy_fill_ctorFrame, DartSemantics.tidy_fill_methodCallRecv,
-      DartSemantics.tidy_fill_methodCallArgs, DartSemantics.tidy_fill_superCallRecv,
-      DartSemantics.tidy_fill_superCallArgs, DartSemantics.tidy_fill_superGet,
-      DartSemantics.tidy_fill_superSetL, DartSemantics.tidy_fill_superSetR,
-      DartSemantics.tidy_fill_checkPromotion, DartSemantics.tidy_fill_identicalL,
-      DartSemantics.tidy_fill_identicalR, DartSemantics.tidy_fill_letIn,
-      DartSemantics.tidy_fill_concat, DartSemantics.tidy_fill_assertFail,
-      DartSemantics.tidy_splitVals_nil,
-      DartSemantics.tidy_splitVals_val, DartSemantics.tidy_splitVals_cons, ne_eq, reduceCtorEq,
-      not_false_eq_true, implies_true,
-      DartSemantics.ctorFramePost,
-      DartSemantics.framePost, DartSemantics.labeledPost,
-      DartSemantics.loopInvPost, ite_true, ite_false, ↓reduceIte, List.map_cons, List.map_nil,
-      List.cons_append, List.nil_append, String.reduceEq, String.reduceNe, String.reduceBEq])
+    `(tactic| try simp only [dart_wp_tidy, reduceCtorEq, ↓reduceIte, String.reduceEq,
+      String.reduceNe, String.reduceBEq])
 
 /--
 Run `x` with `Iris.Wp.wp` (iris-lean's weakest precondition) and `Iris.ProofMode.Entails'` (proof
@@ -968,8 +972,7 @@ macro_rules
      · rfl
      · intro _
        dart_pure_head_step
-     inext
-     dart_wp_tidy))
+     inext))
 
 /-- Focus on the subexpression in evaluation position, if it hasn't completed. -/
 syntax "wp_bind" : tactic
