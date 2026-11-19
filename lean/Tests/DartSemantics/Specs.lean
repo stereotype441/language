@@ -722,6 +722,265 @@ example (ℓx : Loc) :
       .varAt xInt int ℓx := by
   dart_resolve_simp
 
+/-!
+### The stepping tactics
+
+`wp_pures` (and `wp_value`, `wp_pure` and `wp_bind`) find the step to take by inspecting the goal.
+These examples check the forms that the specs above don't reach: propagating an outcome out of the
+operands of the forms for objects, `super`, let expressions, strings and failing assertions; the
+step of `super(args)` once its receiver and arguments have completed; stopping cleanly when a step
+can't be taken; and each tactic on its own.
+-/
+
+omit hlc P in
+/--
+The expression `m` in the evaluation position of an operand of each of the forms for instance
+creations, calls of functions, constructors and methods, instance variable initializers and
+property assignments,
+`super` accesses, let expressions, getter results, string concatenations and failing assertions,
+nested inside one another, on the object at `ℓ`: each operand before `m`'s is a value, or the
+literal `1`, which completes normally first.
+-/
+def nestRight (ℓ : Loc) (m : LoweredExpr) : LoweredExpr :=
+  .new "K" [.int 1, .call "f" [.int 1, .initCtor (.val (.obj ℓ)) "K" [.methodCall (.val (.obj ℓ))
+    "m" [.superCall (.val (.obj ℓ)) "m" none [.initField (.val (.obj ℓ)) "f"
+      (.propertySet (.val (.obj ℓ)) "f" (.superSet (.val (.obj ℓ)) "f" none
+        (.superGet (.letIn tInt (.checkPromotion int (.assertFail (some (.concat [.int 1, m]))))
+          (.int 1)) "f" none int)))] int] int]] int] int
+
+omit hlc P in
+/--
+The expression `m` in the receiver position of each of the forms for constructor, method and
+`super` method calls, instance variable initializers, and property and `super` property
+assignments, nested inside one another.
+-/
+def nestLeft (m : LoweredExpr) : LoweredExpr :=
+  .superSet (.propertySet (.initField (.superCall (.methodCall (.initCtor m "K" []) "m" [] int)
+    "m" none [] int) "f" (.int 1)) "f" (.int 1)) "f" none (.int 1)
+
+/-- An exception propagates out of every operand position of `nestRight`. -/
+example (ℓ : Loc) : ⊢@{IProp GF} WP (nestRight ℓ (.nullCheck .null))
+    {{ o, ⌜o = DartLang.Outcome.throwing (.error .typeError)⌝ }} := by
+  iintro
+  simp only [nestRight]
+  wp_pures
+  ipureintro
+  trivial
+
+/-- An exception propagates out of every receiver position of `nestLeft`. -/
+example : ⊢@{IProp GF} WP (nestLeft (.nullCheck .null))
+    {{ o, ⌜o = DartLang.Outcome.throwing (.error .typeError)⌝ }} := by
+  iintro
+  simp only [nestLeft]
+  wp_pures
+  ipureintro
+  trivial
+
+/--
+A return propagates out of every operand position of `nestRight`, up to the body of the running
+call, which then completes normally with the returned value.
+-/
+example (ℓ : Loc) : ⊢@{IProp GF} WP (LoweredExpr.frame (nestRight ℓ (.ret (.int 2))) int)
+    {{ o, ⌜o = DartLang.Outcome.normal (.int 2)⌝ }} := by
+  iintro
+  simp only [nestRight]
+  wp_pures
+  ipureintro
+  trivial
+
+/--
+A break propagates out of every operand position of `nestRight`, up to its labeled statement,
+which then completes normally.
+-/
+example (ℓ : Loc) : ⊢@{IProp GF} WP (LoweredExpr.labeled "L" (nestRight ℓ (.brk "L")))
+    {{ o, ⌜o = DartLang.Outcome.normal .null⌝ }} := by
+  iintro
+  simp only [nestRight]
+  wp_pures
+  ipureintro
+  trivial
+
+/--
+A return propagates out of every receiver position of `nestLeft`, up to the body of the running
+call, which then completes normally with the returned value.
+-/
+example : ⊢@{IProp GF} WP (LoweredExpr.frame (nestLeft (.ret (.int 2))) int)
+    {{ o, ⌜o = DartLang.Outcome.normal (.int 2)⌝ }} := by
+  iintro
+  simp only [nestLeft]
+  wp_pures
+  ipureintro
+  trivial
+
+/--
+A break propagates out of every receiver position of `nestLeft`, up to its labeled statement,
+which then completes normally.
+-/
+example : ⊢@{IProp GF} WP (LoweredExpr.labeled "L" (nestLeft (.brk "L")))
+    {{ o, ⌜o = DartLang.Outcome.normal .null⌝ }} := by
+  iintro
+  simp only [nestLeft]
+  wp_pures
+  ipureintro
+  trivial
+
+/--
+`super(1)` in an initializer list, on the object at `ℓ`, runs constructor `K` on it, once its
+receiver and argument have completed (`HeadStep.initCtor`).
+-/
+example (ℓ : Loc) (Φ : DartLang.Outcome (τ := SimpleType) → IProp GF) :
+    WP (LoweredExpr.ctorRun (τ := SimpleType) ℓ "K" [.int 1]) {{ Φ }} ⊢
+      WP (LoweredExpr.initCtor (τ := SimpleType) (.val (.obj ℓ)) "K" [.int 1]) {{ Φ }} := by
+  iintro H
+  wp_pures
+  iexact H
+
+/--
+With arguments `0` and `1, 2`, `super(args)` runs the constructor too.
+-/
+example (ℓ : Loc) (Φ : DartLang.Outcome (τ := SimpleType) → IProp GF) :
+    WP (LoweredExpr.ctorRun (τ := SimpleType) ℓ "K" []) {{ Φ }} ∗
+        WP (LoweredExpr.ctorRun (τ := SimpleType) ℓ "K" [.int 1, .int 2]) {{ Φ }} ⊢
+      WP (LoweredExpr.initCtor (τ := SimpleType) (.val (.obj ℓ)) "K" []) {{ Φ }} ∗
+        WP (LoweredExpr.initCtor (τ := SimpleType) (.val (.obj ℓ)) "K" [.int 1, .int 2])
+          {{ Φ }} := by
+  iintro ⟨H₀, H₂⟩
+  isplitl [H₀]
+  · wp_pures
+    iexact H₀
+  · wp_pures
+    iexact H₂
+
+omit hlc P in
+/-- A value whose definition is the boolean `true`. -/
+def myBoolVal : DartLang.Value (τ := SimpleType) := .bool true
+
+/--
+A conditional whose condition is a value that isn't written as a boolean, but computes to `true`
+(`myBoolVal`), evaluates its first branch.
+-/
+example : ⊢@{IProp GF}
+    WP (LoweredExpr.cond (τ := SimpleType) (.val myBoolVal) (.int 1) (.int 2) int)
+      {{ o, ⌜o = DartLang.Outcome.normal (.int 1)⌝ }} := by
+  iintro
+  wp_pures
+  ipureintro
+  trivial
+
+/-- `Expect.isTrue(true)` passes. -/
+example : ⊢@{IProp GF} WP (LoweredExpr.check (τ := SimpleType) .isTrue (.bool true))
+    {{ o, ⌜o = DartLang.Outcome.normal .null⌝ }} := by
+  iintro
+  wp_pures
+  ipureintro
+  trivial
+
+/-- `Expect.equals(1, 2)` fails: it throws. -/
+example : ⊢@{IProp GF} WP (LoweredExpr.checkEq (τ := SimpleType) (.int 1) (.int 2))
+    {{ o, ⌜o = DartLang.Outcome.throwing (.error .expectFailed)⌝ }} := by
+  iintro
+  wp_pures
+  ipureintro
+  trivial
+
+/--
+`b ? 1 : 2`, for a boolean `b` that isn't known: `wp_pures` stops at the conditional, and takes
+the rest of the steps once `b` is known.
+-/
+example (b : Bool) : ⊢@{IProp GF} WP (LoweredExpr.cond (τ := SimpleType) (.bool b) (.int 1)
+    (.int 2) int) {{ o, ⌜o = DartLang.Outcome.normal (.int (if b then 1 else 2))⌝ }} := by
+  iintro
+  wp_pures
+  cases b <;> wp_pures <;> ipureintro <;> trivial
+
+/--
+`0; v!`, for a value `v` that isn't known but isn't the null object (`hv`): `wp_pures` stops at the
+null check, whose step is then taken with `hv`.
+-/
+example (v : DartLang.Value (τ := SimpleType)) (hv : v ≠ .null) :
+    ⊢@{IProp GF} WP (LoweredExpr.seq (τ := SimpleType) (.int 0) (.nullCheck (.val v)))
+      {{ o, ⌜o = DartLang.Outcome.normal v⌝ }} := by
+  iintro
+  wp_pures
+  refine DartSemantics.tac_wp_pure rfl (fun _ => DartSemantics.HeadStep.nullCheck hv) ?_
+  inext
+  wp_pures
+  ipureintro
+  trivial
+
+/--
+A block whose rest `ms` isn't known: `wp_pures` runs its first element, and stops at the rest.
+-/
+example (ms : List LoweredExpr)
+    (Φ : DartLang.Outcome (τ := SimpleType) → IProp GF) :
+    WP (LoweredExpr.block ms) {{ Φ }} ⊢ WP (LoweredExpr.block (.int 1 :: ms)) {{ Φ }} := by
+  iintro H
+  wp_pures
+  iexact H
+
+/--
+`0; assert(true);`, when it isn't known whether assertions are checked: `wp_pures` stops at the
+assertion, and takes its step once that's known.
+-/
+example : ⊢@{IProp GF} WP (LoweredExpr.seq (τ := SimpleType) (.int 0) (.assert (.bool true) none))
+    {{ o, ⌜o = DartLang.Outcome.normal .null⌝ }} := by
+  iintro
+  wp_pures
+  cases h : P.assertsEnabled <;> wp_pures <;> ipureintro <;> trivial
+
+/-- `wp_value`, `wp_pure` and `wp_bind` each take one step: here, of `return 1;`. -/
+example : ⊢@{IProp GF} WP (LoweredExpr.ret (τ := SimpleType) (.int 1))
+    {{ o, ⌜o = DartLang.Outcome.returning (.int 1)⌝ }} := by
+  iintro
+  wp_bind
+  wp_pure
+  wp_value
+  wp_pure
+  wp_value
+  ipureintro
+  trivial
+
+/--
+`dart_wp_enter` steps into the body of a running call, constructor or labeled statement, here
+`L: { ctorFrame(frame(return 1;)) }`, one at a time.
+-/
+example : ⊢@{IProp GF} WP (LoweredExpr.labeled (τ := SimpleType) "L"
+    (.ctorFrame (.frame (.ret (.int 1)) int)))
+    {{ o, ⌜o = DartLang.Outcome.normal .null⌝ }} := by
+  iintro
+  dart_wp_enter
+  dart_wp_enter
+  dart_wp_enter
+  wp_pures
+  ipureintro
+  trivial
+
+/--
+`dart_wp_enter` also steps into a body `m` that isn't known (which `wp_pures` doesn't): the goal
+becomes that `m` satisfies the postcondition that the call's postcondition `Φ` holds of the call's
+outcome, one step later (`framePost`).
+-/
+example (m : LoweredExpr) (Φ : DartLang.Outcome (τ := SimpleType) → IProp GF) :
+    WP m {{ o, DartSemantics.framePost Φ o }} ⊢ WP (LoweredExpr.frame m int) {{ Φ }} := by
+  iintro H
+  dart_wp_enter
+  iexact H
+
+/--
+`wp_bind` binds over the body of a running call, constructor or labeled statement (where
+`wp_pures` would step into it).
+-/
+example : ⊢@{IProp GF} WP (LoweredExpr.labeled (τ := SimpleType) "L"
+    (.ctorFrame (.frame (.ret (.int 1)) int)))
+    {{ o, ⌜o = DartLang.Outcome.normal .null⌝ }} := by
+  iintro
+  wp_bind
+  wp_bind
+  wp_bind
+  wp_pures
+  ipureintro
+  trivial
+
 end DartSemantics.Tests.Specs
 
 namespace DartSemantics.Tests.Specs.Generic

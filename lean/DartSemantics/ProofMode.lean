@@ -85,10 +85,11 @@ Each tactic works by applying a lemma whose conclusion is a proof-mode goal `Δ 
 Lean's unifier, rather than iris-lean's `iapply`, matches it against the goal. (`iapply` doesn't
 unfold definitions such as `EctxItem.fill`.)
 
-These macros are deliberately simple. If their error messages or performance become a problem once
-there are significant proofs, a meta-level implementation (in the style of Rocq's HeapLang
-tactics, with a `PureExec` class and a tactic that finds the redex in an evaluation context, or
-tactics that build proof terms directly) may be worth the extra code.
+`wp_value`, `wp_pure`, `dart_wp_enter`, `wp_bind` and `wp_pures` find the step to take by
+inspecting the goal: they look at how `e` is built, and apply the one lemma for that shape (see
+"Taking steps by inspecting the goal" below). The other tactics are macros, each applying the
+lemmas for the step it takes. Proofs could be made faster still by tactics that build proof terms
+directly, or by taking many pure steps at once by computation; neither has been needed so far.
 -/
 
 namespace DartSemantics
@@ -210,7 +211,7 @@ public theorem tidy_splitVals_cons {m : LoweredExpr} (ms : List LoweredExpr)
 
 variable [Γ : DartRuntimeTypeRepr τ]
 
-/-! Head steps that `dart_pure_head_step` uses for the arguments of a call. -/
+/-! Head steps that `wp_pure` uses for the arguments of a call, and other lists of operands. -/
 
 /--
 An exception thrown by an argument of a call propagates out of the call: if the arguments split
@@ -300,6 +301,22 @@ public theorem HeadStep.bubbleBreak_args [SemanticParams τ]
   rw [hsplit] at h
   rw [← h, ← hmk]
   exact .bubbleBreak (hbrk _ _ _) (hret _ _)
+
+/--
+`super(args)` or `this(args)` in an initializer list, on the object at `ℓ`, runs the constructor on
+it, once its arguments have completed normally with values `vs` (`hsplit`): `HeadStep.initCtor`,
+with the arguments as they're written (`args`), rather than as `vs.map .val`, which Lean's unifier
+can't match against a list written out element by element.
+-/
+public theorem HeadStep.initCtor_split [SemanticParams τ] {ℓ : Loc} {k : String}
+    {args : List LoweredExpr} {vs : List Value} {σ : State (τ := τ)}
+    (hsplit : LoweredExpr.splitVals args = (vs, [])) :
+    HeadStep (.initCtor (.val (.obj ℓ)) k args) σ (.ctorRun ℓ k vs) σ := by
+  have h := LoweredExpr.splitVals_append args
+  rw [hsplit, List.append_nil] at h
+  subst h
+  exact .initCtor
+
 variable {hlc : HasLC} {GF : BundledGFunctors} [DartGS τ hlc GF] [P : SemanticParams τ]
 -- (The type of `Φ` is spelled out because a local notation doesn't work in a `variable` binder; see
 -- the same binder in `PrimitiveLaws.lean`.)
@@ -691,186 +708,6 @@ public theorem tac_wp_concat {args : List LoweredExpr} {vs : List Value}
 
 end DartSemantics
 
-/--
-Take a head step that doesn't depend on, or change, the state (for `wp_pure`). Running a loop
-(`HeadStep.loop`) isn't one of them: `wp_pures` would unroll it forever. Use the loop invariant rule
-(`wp_loop_inv`), or `wp_loop_step` to unroll one iteration.
--/
-syntax "dart_pure_head_step" : tactic
-
-macro_rules
-  | `(tactic| dart_pure_head_step) => `(tactic| first
-    | exact DartSemantics.HeadStep.null
-    | exact DartSemantics.HeadStep.bool
-    | exact DartSemantics.HeadStep.int
-    | exact DartSemantics.HeadStep.declare
-    | exact DartSemantics.HeadStep.blockNil
-    | (refine DartSemantics.HeadStep.blockCons ?_; intro _ _ _ h; cases h)
-    | exact DartSemantics.HeadStep.blockExprNil
-    | (refine DartSemantics.HeadStep.blockExprCons ?_; intro _ _ _ h; cases h)
-    | exact DartSemantics.HeadStep.seq
-    | exact DartSemantics.HeadStep.nullCheckNull
-    | (refine DartSemantics.HeadStep.nullCheck ?_; intro h; cases h)
-    | exact DartSemantics.HeadStep.condTrue
-    | exact DartSemantics.HeadStep.condFalse
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .nullCheck)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .as _)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .is _)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .cond _ _ _)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .propertyGet _ _)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .seq _)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .variableSetAt _ _)
-    | exact DartSemantics.HeadStep.ret
-    | exact DartSemantics.HeadStep.frameReturning
-    | exact DartSemantics.HeadStep.frameVal
-    | exact DartSemantics.HeadStep.checkPass rfl
-    | exact DartSemantics.HeadStep.checkFail rfl
-    | exact DartSemantics.HeadStep.checkEqPass rfl
-    | exact DartSemantics.HeadStep.checkEqFail rfl
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .ret)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .frame _)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .check _)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .checkEqL _)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .checkEqR _)
-    | exact DartSemantics.HeadStep.bubbleException_call rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .nullCheck) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .as _) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .is _) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .cond _ _ _) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .propertyGet _ _) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .seq _) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .variableSetAt _ _) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .ret) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .check _) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .checkEqL _) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .checkEqR _) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn_call rfl
-    | exact DartSemantics.HeadStep.labeledVal
-    | exact DartSemantics.HeadStep.labeledBreak
-    | exact DartSemantics.HeadStep.brk
-    | exact DartSemantics.HeadStep.intBin rfl
-    | exact DartSemantics.HeadStep.intNeg rfl
-    | exact DartSemantics.HeadStep.primEq rfl
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .labeled _)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .intBinL _ _ _)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .intBinR _ _ _)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .intNeg _)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .primEqL _)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .primEqR _)
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .labeled _) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .intBinL _ _ _) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .intBinR _ _ _) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .intNeg _) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .primEqL _) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .primEqR _) rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .nullCheck) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .as _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .is _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .cond _ _ _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .propertyGet _ _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .seq _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .variableSetAt _ _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .ret) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .check _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .checkEqL _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .checkEqR _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .labeled _) (by decide) rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .intBinL _ _ _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .intBinR _ _ _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .intNeg _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .primEqL _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .primEqR _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak_call rfl
-    | exact DartSemantics.HeadStep.initCtor
-    | exact DartSemantics.HeadStep.ctorFrameVal
-    | exact DartSemantics.HeadStep.ctorFrameReturning
-    | exact DartSemantics.HeadStep.identical rfl
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .initCtorRecv _ _)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .initFieldL _ _)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .initFieldR _ _)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .propertySetL _ _)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .propertySetR _ _)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .ctorFrame)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .methodCallRecv _ _ _)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .superCallRecv _ _ _ _)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .superGet _ _ _)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .superSetL _ _ _)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .superSetR _ _ _)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .checkPromotion _)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .identicalL _)
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .identicalR _)
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .initCtorRecv _ _) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .initFieldL _ _) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .initFieldR _ _) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .propertySetL _ _) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .propertySetR _ _) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .methodCallRecv _ _ _) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .superCallRecv _ _ _ _) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .superGet _ _ _) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .superSetL _ _ _) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .superSetR _ _ _) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .checkPromotion _) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .identicalL _) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .identicalR _) rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .initCtorRecv _ _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .initFieldL _ _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .initFieldR _ _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .propertySetL _ _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .propertySetR _ _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .methodCallRecv _ _ _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .superCallRecv _ _ _ _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .superGet _ _ _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .superSetL _ _ _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .superSetR _ _ _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .checkPromotion _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .identicalL _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .identicalR _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .letIn _ _)
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .letIn _ _) rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .letIn _ _) rfl rfl
-    | exact DartSemantics.HeadStep.bubbleException_args (F := (.new _ · _)) (mk := (.new _ · · _))
-        (fun _ _ _ => rfl) rfl
-    | exact DartSemantics.HeadStep.bubbleException_args (F := (.initCtor (.val _) _ ·))
-        (mk := (.initCtorArgs _ _ · ·)) (fun _ _ _ => rfl) rfl
-    | exact DartSemantics.HeadStep.bubbleException_args (F := (.methodCall (.val _) _ · _))
-        (mk := (.methodCallArgs _ _ · · _)) (fun _ _ _ => rfl) rfl
-    | exact DartSemantics.HeadStep.bubbleException_args (F := (.superCall (.val _) _ _ · _))
-        (mk := (.superCallArgs _ _ _ · · _)) (fun _ _ _ => rfl) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn_args (F := (.new _ · _)) (mk := (.new _ · · _))
-        (fun _ _ _ => rfl) (fun _ _ => rfl) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn_args (F := (.initCtor (.val _) _ ·))
-        (mk := (.initCtorArgs _ _ · ·)) (fun _ _ _ => rfl) (fun _ _ => rfl) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn_args (F := (.methodCall (.val _) _ · _))
-        (mk := (.methodCallArgs _ _ · · _)) (fun _ _ _ => rfl) (fun _ _ => rfl) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn_args (F := (.superCall (.val _) _ _ · _))
-        (mk := (.superCallArgs _ _ _ · · _)) (fun _ _ _ => rfl) (fun _ _ => rfl) rfl
-    | exact DartSemantics.HeadStep.bubbleBreak_args (F := (.new _ · _)) (mk := (.new _ · · _))
-        (fun _ _ _ => rfl) (fun _ _ _ => rfl) (fun _ _ => rfl) rfl
-    | exact DartSemantics.HeadStep.bubbleBreak_args (F := (.initCtor (.val _) _ ·))
-        (mk := (.initCtorArgs _ _ · ·)) (fun _ _ _ => rfl) (fun _ _ _ => rfl) (fun _ _ => rfl) rfl
-    | exact DartSemantics.HeadStep.bubbleBreak_args (F := (.methodCall (.val _) _ · _))
-        (mk := (.methodCallArgs _ _ · · _)) (fun _ _ _ => rfl) (fun _ _ _ => rfl)
-        (fun _ _ => rfl) rfl
-    | exact DartSemantics.HeadStep.bubbleBreak_args (F := (.superCall (.val _) _ _ · _))
-        (mk := (.superCallArgs _ _ _ · · _)) (fun _ _ _ => rfl) (fun _ _ _ => rfl)
-        (fun _ _ => rfl) rfl
-    | exact DartSemantics.HeadStep.constant rfl
-    | exact DartSemantics.HeadStep.bubbleException_args (F := (.concat ·)) (mk := (.concat · ·))
-        (fun _ _ _ => rfl) rfl
-    | exact DartSemantics.HeadStep.bubbleReturn_args (F := (.concat ·)) (mk := (.concat · ·))
-        (fun _ _ _ => rfl) (fun _ _ => rfl) rfl
-    | exact DartSemantics.HeadStep.bubbleBreak_args (F := (.concat ·)) (mk := (.concat · ·))
-        (fun _ _ _ => rfl) (fun _ _ _ => rfl) (fun _ _ => rfl) rfl
-    | exact DartSemantics.HeadStep.assertFailNone
-    | exact DartSemantics.HeadStep.assertFailSome
-    | exact DartSemantics.HeadStep.bubbleException (Ki := .assertFail)
-    | exact DartSemantics.HeadStep.bubbleReturn (Ki := .assertFail) rfl
-    | exact DartSemantics.HeadStep.bubbleBreak (Ki := .assertFail) rfl rfl
-    -- Whether assertions are checked comes from the `SemanticParams` instance, when it's concrete
-    -- (`rfl`), or from a hypothesis in the Lean context (`assumption`).
-    | exact DartSemantics.HeadStep.assertDisabled (by first | rfl | assumption)
-    | exact DartSemantics.HeadStep.assertEnabled (by first | rfl | assumption))
-
 -- The `tidy_*` rewrite rules (at the start of this file) are in the simp set `dart_wp_tidy` (see
 -- `TidyAttr.lean`), which `dart_wp_tidy` uses.
 attribute [dart_wp_tidy] DartSemantics.tidy_toExpr_normal DartSemantics.tidy_toExpr_throwing
@@ -920,10 +757,16 @@ macro_rules
 /--
 Run `x` with `Iris.Wp.wp` (iris-lean's weakest precondition) and `Iris.ProofMode.Entails'` (proof
 mode's form of `⊢`) *sealed*: while `x` runs, Lean's unifier treats them as opaque constants and
-doesn't unfold their definitions. The program-logic tactics below try many lemmas against a goal
-`Δ ⊢ WP e {{ Φ }}`, and most attempts fail because `e` has the wrong shape. Without sealing, each
-failing attempt can unfold `wp` (a fixpoint) and `Entails'` before giving up, which makes it many
-times slower than seeing at once that the shapes differ.
+doesn't unfold their definitions. Some of the program-logic tactics below (such as `wp_alloc` and
+`wp_load`) try more than one lemma against a goal `Δ ⊢ WP e {{ Φ }}`, or work through proof-mode
+goals whose hypotheses mention `wp`, so some unifications fail because the shapes differ. Without
+sealing, each failing attempt can unfold `wp` (a fixpoint) and `Entails'` before giving up, which
+makes it many times slower than seeing at once that the shapes differ.
+
+Sealing has a cost too: while a custom test for unfolding definitions is in force, Lean doesn't
+use its cache of `whnf` results, and keeps its cache of unification results only for the duration
+of the call. So the tactics that find their step by inspecting the goal (`wp_pures` and the
+tactics it repeats), whose unifications succeed, run without it.
 
 Rocq Iris seals `wp` for this reason; iris-lean currently doesn't, and a `module` file can't make
 an imported constant irreducible (without `allowUnsafeReducibility`), so the sealing is done here,
@@ -941,7 +784,8 @@ public meta def DartSemantics.withSealedWp {α : Type} (x : Lean.Elab.Tactic.Tac
 
 /--
 `dart_seal_wp tacs` runs the tactics `tacs` with `wp` and `Entails'` sealed (see `withSealedWp`).
-The `wp_*` tactics below run their steps this way.
+The `wp_*` tactics below other than `wp_value`, `wp_pure`, `dart_wp_enter`, `wp_bind` and
+`wp_pures` run their steps this way.
 -/
 syntax (name := dartSealWp) "dart_seal_wp " tacticSeq : tactic
 
@@ -949,83 +793,38 @@ syntax (name := dartSealWp) "dart_seal_wp " tacticSeq : tactic
 public meta def DartSemantics.evalDartSealWp : Lean.Elab.Tactic.Tactic := fun stx =>
   DartSemantics.withSealedWp (Lean.Elab.Tactic.evalTactic stx[1])
 
-/--
-When the expression has completed, replace its weakest precondition with the postcondition applied
-to its outcome.
+/-!
+## Taking steps by inspecting the goal
+
+`wp_value`, `wp_pure`, `dart_wp_enter`, `wp_bind` and `wp_pures` share one engine, written as
+`meta` code: functions that run when a tactic runs, and inspect the goal as a Lean expression
+(`Lean.Expr`). For a goal `Δ ⊢ WP e {{ Φ }}`, `stepsFor` looks at how `e` is built (which
+constructor of `LoweredExpr` is at its head, and whether its operands have completed), and lists
+the steps that can be taken, each as a short tactic that applies one lemma: for example, for
+`.seq m₁ m₂` where `m₁` has completed normally, the pure head step `HeadStep.seq`; where `m₁` hasn't
+completed, binding over the context item `.seq m₂`. Each tactic then runs the first step on the list
+of the kind it takes (`StepKind`).
+
+So no lemma is tried that can't apply, which is what made the earlier implementation (a `first`
+over every lemma, about 150 for pure head steps alone) slow: each failing attempt costs a
+unification. The lemmas themselves are applied by tactic syntax (`evalTactic` on a quotation such
+as `` `(tactic| exact DartSemantics.HeadStep.seq) ``), so Lean's elaborator still works out their
+implicit arguments, as it does for a hand-written proof.
+
+A step can still fail even when the shapes match: for example, `HeadStep.intBin rfl` when the
+operands aren't concrete numbers, or `HeadStep.blockCons` when the block's first element is an
+unknown expression that might be a declaration. Each step runs inside `runAtomic`, which undoes it
+if it fails, so `wp_pures` stops there cleanly, leaving the goal for a law or tactic that can take
+the step (here, `wp_int_checked` or `wp_alloc`).
+
+The steps run without sealing `wp` (see `withSealedWp`): since a step is only tried when the goal
+has the right shape, its unification succeeds without unfolding `wp`, so sealing gains nothing,
+and it can cost time, because Lean disables some of its caches while a custom test for unfolding
+definitions is in force (`Lean.Meta.withCanUnfoldPred`).
+
+The inspection skips the metadata annotations that tactics such as `simp` can leave around an
+expression (`Lean.Expr.mdata`, removed by `consumeMData`), which don't change what it means.
 -/
-syntax "wp_value" : tactic
-
-macro_rules
-  | `(tactic| wp_value) => `(tactic| dart_seal_wp
-    ((first
-      | refine DartSemantics.tac_wp_val ?_
-      | refine DartSemantics.tac_wp_throwing ?_
-      | refine DartSemantics.tac_wp_returning ?_
-      | refine DartSemantics.tac_wp_breaking ?_); dart_wp_tidy))
-
-/-- Take one head step that doesn't depend on, or change, the state. -/
-syntax "wp_pure" : tactic
-
-macro_rules
-  | `(tactic| wp_pure) => `(tactic| dart_seal_wp
-    (apply DartSemantics.tac_wp_pure
-     · rfl
-     · intro _
-       dart_pure_head_step
-     inext))
-
-/-- Focus on the subexpression in evaluation position, if it hasn't completed. -/
-syntax "wp_bind" : tactic
-
-macro_rules
-  | `(tactic| wp_bind) => `(tactic| dart_seal_wp
-    ((first
-      | refine DartSemantics.tac_wp_bind .nullCheck (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.as _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.is _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.cond _ _ _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.propertyGet _ _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.seq _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.variableSetAt _ _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind .ret (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.frame _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.check _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.checkEqL _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.checkEqR _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.labeled _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.intBinL _ _ _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.intBinR _ _ _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.intNeg _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.primEqL _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.primEqR _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind_call (by rfl) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.initCtorRecv _ _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.initFieldL _ _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.initFieldR _ _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.propertySetL _ _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.propertySetR _ _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind .ctorFrame (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.methodCallRecv _ _ _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.superCallRecv _ _ _ _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.superGet _ _ _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.superSetL _ _ _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.superSetR _ _ _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.checkPromotion _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.identicalL _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.identicalR _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind (.letIn _ _) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind .assertFail (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind_args (F := (.new _ · _)) (mk := (.new _ · · _))
-          (fun _ _ _ => rfl) (by rfl) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind_args (F := (.initCtor (.val _) _ ·))
-          (mk := (.initCtorArgs _ _ · ·)) (fun _ _ _ => rfl) (by rfl) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind_args (F := (.methodCall (.val _) _ · _))
-          (mk := (.methodCallArgs _ _ · · _)) (fun _ _ _ => rfl) (by rfl) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind_args (F := (.superCall (.val _) _ _ · _))
-          (mk := (.superCallArgs _ _ _ · · _)) (fun _ _ _ => rfl) (by rfl) (by rfl) ?_
-      | refine DartSemantics.tac_wp_bind_args (F := (.concat ·)) (mk := (.concat · ·))
-          (fun _ _ _ => rfl) (by rfl) (by rfl) ?_);
-      dart_wp_tidy))
 
 /--
 The conclusion `Q` of a proof-mode goal `Entails' Δ Q` (iris-lean's form of `Δ ⊢ Q`), if `tgt` is
@@ -1033,77 +832,566 @@ one. (This is code that runs when a tactic runs: it's `meta`, and it inspects th
 expression, `Lean.Expr`.)
 -/
 public meta def DartSemantics.proofModeConclusion? (tgt : Lean.Expr) : Option Lean.Expr :=
-  if tgt.isAppOf ``Iris.ProofMode.Entails' then tgt.getAppArgs.back? else none
+  let tgt := tgt.consumeMData
+  if tgt.isAppOf ``Iris.ProofMode.Entails' then tgt.getAppArgs.back?.map (·.consumeMData)
+  else none
 
 /--
-`dart_guard_wp_head` succeeds, doing nothing, if the goal is a proof-mode goal whose conclusion is
-a weakest precondition of a running call (`frame`), constructor (`ctorFrame`) or labeled statement
-(`labeled`), and fails otherwise. It only looks at the goal as it's written, without unfolding
-anything, so it's cheap: `dart_wp_enter` uses it so as not to try its lemmas on other goals.
+The expression `e` of a weakest precondition `WP e @ s; E {{ Φ }}`, if `q` is one. The weakest
+precondition is an application of `Iris.Wp.wp`, the method of iris-lean's class `Wp`, to nine
+arguments: four types (the logic, expressions, values and stuckness), the class instance, then
+the stuckness `s`, the mask `E`, the expression `e` and the postcondition `Φ`.
 -/
-syntax (name := dartGuardWpHead) "dart_guard_wp_head" : tactic
+public meta def DartSemantics.wpExpr? (q : Lean.Expr) : Option Lean.Expr :=
+  let q := q.consumeMData
+  if q.isAppOfArity ``Iris.Wp.wp 9 then some q.appFn!.appArg!.consumeMData else none
 
-@[inherit_doc dartGuardWpHead, tactic dartGuardWpHead]
-public meta def DartSemantics.evalDartGuardWpHead : Lean.Elab.Tactic.Tactic := fun _ => do
-  let tgt ← Lean.instantiateMVars (← Lean.Elab.Tactic.getMainTarget)
-  let some q := DartSemantics.proofModeConclusion? tgt
-    | throwError "dart_guard_wp_head: not a proof-mode goal"
-  let heads := [``DartLang.LoweredExpr.frame, ``DartLang.LoweredExpr.ctorFrame,
-    ``DartLang.LoweredExpr.labeled]
-  -- The expression is one of the arguments of the weakest precondition (`wp s E e Φ`).
-  unless q.getAppArgs.any (fun a => heads.any a.isAppOf) do
-    throwError "dart_guard_wp_head: not a weakest precondition of `frame`, `ctorFrame` or `labeled`"
+public meta section
+
+open Lean Elab Tactic
+
+namespace DartSemantics
 
 /--
-`dart_guard_later` succeeds, doing nothing, if the goal is a proof-mode goal whose conclusion is
-`▷ P`, and fails otherwise. Like `dart_guard_wp_head`, it only looks at the goal as it's written;
-`wp_pures` uses it so as to try `inext` only when there's a `▷` to remove.
+How far an expression in the goal has got, judging only from how it's written: whether it has
+completed (`val`, `throwing`, `returning` and `breaking`, the forms of `LoweredExpr` for the four
+outcomes), hasn't (`running`: any other constructor of `LoweredExpr` is at its head), or can't be
+told from how it's written (`unknown`: for example, a variable that stands for an expression, or
+an application of a function such as `LoweredExpr.resolve` that hasn't been computed).
 -/
-syntax (name := dartGuardLater) "dart_guard_later" : tactic
+inductive ExprState where
+  /-- Hasn't completed: a constructor of `LoweredExpr` other than the four outcomes. -/
+  | running
+  /-- Has completed normally (`LoweredExpr.val`). -/
+  | val
+  /-- Is throwing (`LoweredExpr.throwing`). -/
+  | throwing
+  /-- Is returning (`LoweredExpr.returning`). -/
+  | returning
+  /-- Is breaking out of a labeled statement (`LoweredExpr.breaking`). -/
+  | breaking
+  /-- Can't be told from how the expression is written. -/
+  | unknown
+  deriving BEq, Inhabited
 
-@[inherit_doc dartGuardLater, tactic dartGuardLater]
-public meta def DartSemantics.evalDartGuardLater : Lean.Elab.Tactic.Tactic := fun _ => do
-  let tgt ← Lean.instantiateMVars (← Lean.Elab.Tactic.getMainTarget)
-  let some q := DartSemantics.proofModeConclusion? tgt
-    | throwError "dart_guard_later: not a proof-mode goal"
-  unless q.isAppOf ``Iris.BI.BIBase.later do
-    throwError "dart_guard_later: the goal isn't `▷ P`"
+/--
+How far expression `e` has got (see `ExprState`). `env` is Lean's environment of declarations, used
+to tell whether the function at the head of `e` is a constructor.
+-/
+def exprState (env : Environment) (e : Expr) : ExprState :=
+  match e.consumeMData.getAppFn with
+  | .const ``DartLang.LoweredExpr.val _ => .val
+  | .const ``DartLang.LoweredExpr.throwing _ => .throwing
+  | .const ``DartLang.LoweredExpr.returning _ => .returning
+  | .const ``DartLang.LoweredExpr.breaking _ => .breaking
+  | .const c _ => if (env.find? c).any (·.isCtor) then .running else .unknown
+  | _ => .unknown
+
+/--
+How far a list of operands (such as a call's arguments) has got, judging only from how it's
+written: all of its elements have completed normally (`allVals`), the first that hasn't completed
+normally has got as far as `st` (`first st`), or it can't be told (`unknown`: the list isn't
+written out as a list of elements).
+-/
+inductive ArgsState where
+  /-- Every element has completed normally. -/
+  | allVals
+  /-- The first element that hasn't completed normally has got as far as `st`. -/
+  | first (st : ExprState)
+  /-- The list isn't written out element by element. -/
+  | unknown
+  deriving Inhabited
+
+/--
+How far the list of operands `xs` has got (see `ArgsState`), walking it element by element: a list
+written out is an application of `List.cons` to an element and the rest (its last two arguments),
+ending in `List.nil`.
+-/
+partial def argsState (env : Environment) (xs : Expr) : ArgsState :=
+  let xs := xs.consumeMData
+  if xs.isAppOfArity ``List.nil 1 then .allVals
+  else if xs.isAppOfArity ``List.cons 3 then
+    match exprState env xs.appFn!.appArg! with
+    | .val => argsState env xs.appArg!
+    | st => .first st
+  else .unknown
+
+/--
+The kinds of step that the engine takes, which decide which tactic takes them: `wp_value` takes
+`value` steps, `wp_pure` `pure` ones, `dart_wp_enter` `enter` and `enterUnknown` ones, `wp_bind`
+`bind` ones, and `wp_pures` all of them but `enterUnknown`.
+-/
+inductive StepKind where
+  /-- Replace the weakest precondition of a completed expression with the postcondition. -/
+  | value
+  /-- Take a head step that doesn't depend on, or change, the state. -/
+  | pure
+  /-- Step into the body of a running call, constructor or labeled statement. -/
+  | enter
+  /--
+  Step into the body of a running call, constructor or labeled statement, when it can't be told
+  from how the body is written whether it has completed (for example, a variable that stands for
+  the body, or a member's body that `dart_bind_params` hasn't computed yet). `dart_wp_enter` takes
+  such a step, since writing it asks for one; `wp_pures` doesn't.
+  -/
+  | enterUnknown
+  /-- Focus on the subexpression in evaluation position, by binding over a context item. -/
+  | bind
+  deriving BEq, Inhabited
+
+/-- A step that can be taken, and the tactic that takes it. -/
+abbrev Step := StepKind × TacticM Unit
+
+/--
+Run tactic `tac`, and say whether it succeeded. If it fails, everything it did is undone (the
+state saved with `saveState` is restored), so that the goal is as it was. `withoutRecover` stops
+the tactic framework from recovering from errors (by leaving goals unsolved, or filling in `sorry`)
+rather than failing.
+-/
+def runAtomic (tac : TacticM Unit) : TacticM Bool := do
+  let saved ← saveState
+  try
+    withoutRecover tac
+    return true
+  catch _ =>
+    saved.restore
+    return false
+
+/--
+The step of an expression that has completed: `thm` is `tac_wp_val`, `tac_wp_throwing`,
+`tac_wp_returning` or `tac_wp_breaking`, whose premise (the postcondition applied to the outcome)
+becomes the goal, which is then tidied.
+-/
+def valueStep (thm : Name) : Step :=
+  (.value, do
+    let thm := mkIdent thm
+    evalTactic (← `(tactic| refine $thm ?_))
+    evalTactic (← `(tactic| dart_wp_tidy)))
+
+/--
+A pure step, by the head step that `hs` proves (`tac_wp_pure`): the goal becomes the weakest
+precondition of the expression it steps to, after removing the `▷`.
+-/
+def pureStep (hs : TacticM (TSyntax `tactic)) : Step :=
+  (.pure, do
+    evalTactic (← `(tactic|
+      (apply DartSemantics.tac_wp_pure
+       · rfl
+       · intro _
+         $(← hs)
+       inext))))
+
+/-- A pure step, by the head step that the term `t` is a proof of. -/
+def pureExact (t : TacticM Term) : Step :=
+  pureStep do `(tactic| exact $(← t))
+
+/--
+Bind over the context item `ki` (`tac_wp_bind`): the goal becomes the weakest precondition of the
+subexpression in the hole, which is then tidied.
+-/
+def bindStep (ki : TacticM Term) : Step :=
+  (.bind, do
+    evalTactic (← `(tactic| refine DartSemantics.tac_wp_bind $(← ki) (by rfl) ?_))
+    evalTactic (← `(tactic| dart_wp_tidy)))
+
+/--
+Step into the body of a running call, constructor or labeled statement, by `thm`
+(`tac_wp_frame`, `tac_wp_ctorFrame` or `tac_wp_labeled`), as a step of kind `kind` (`enter`, or
+`enterUnknown`). `apply`, unlike `refine`, elaborates the lemma before unifying its conclusion with
+the goal, so the type representation `τ` is inferred from the goal.
+-/
+def enterStep (thm : Name) (kind : StepKind := .enter) : Step :=
+  (kind, do
+    let thm := mkIdent thm
+    evalTactic (← `(tactic| apply $thm))
+    evalTactic (← `(tactic| dart_wp_tidy)))
+
+/--
+The step that propagates an outcome `st` (throwing, returning or breaking) out of the context item
+`ki` in which it is the hole (`bubbleException`, `bubbleReturn` and `bubbleBreak`). The side
+conditions that `ki` doesn't handle a return or break are proved by `rfl`, except whether the body
+of a labeled statement handles a break (`labeled`), which compares two labels and is proved by
+`decide`.
+-/
+def bubbleSteps (ki : TacticM Term) (st : ExprState) (labeled : Bool := false) : Array Step :=
+  match st with
+  | .throwing => #[pureExact do `(DartSemantics.HeadStep.bubbleException (Ki := $(← ki)))]
+  | .returning => #[pureExact do `(DartSemantics.HeadStep.bubbleReturn (Ki := $(← ki)) rfl)]
+  | .breaking =>
+    if labeled then
+      #[pureExact do `(DartSemantics.HeadStep.bubbleBreak (Ki := $(← ki)) (by decide) rfl)]
+    else
+      #[pureExact do `(DartSemantics.HeadStep.bubbleBreak (Ki := $(← ki)) rfl rfl)]
+  | _ => #[]
+
+/--
+The steps for an operand `m` in evaluation position, in the hole of context item `ki`: bind over
+`ki` if `m` hasn't completed; propagate its outcome if it's throwing, returning or breaking; and
+the steps `onVal` if it has completed normally.
+-/
+def operandSteps (env : Environment) (ki : TacticM Term) (m : Expr) (onVal : Array Step) :
+    Array Step :=
+  match exprState env m with
+  | .running => #[bindStep ki]
+  | .val => onVal
+  | .unknown => #[]
+  | st => bubbleSteps ki st
+
+/--
+The steps for a list of operands `args` of an expression `F args` (such as an instance creation),
+given the context items for its operands as `mk vs ms` (see `tac_wp_bind_args`): bind over the
+first operand that hasn't completed normally if it hasn't completed, propagate its outcome if it's
+throwing, returning or breaking, and the steps `onVals` if every operand has completed normally.
+-/
+def argsSteps (env : Environment) (F mk : TacticM Term) (args : Expr) (onVals : Array Step) :
+    Array Step :=
+  match argsState env args with
+  | .allVals => onVals
+  | .unknown => #[]
+  | .first .running => #[(.bind, do
+      evalTactic (← `(tactic| refine DartSemantics.tac_wp_bind_args (F := $(← F))
+        (mk := $(← mk)) (fun _ _ _ => rfl) (by rfl) (by rfl) ?_))
+      evalTactic (← `(tactic| dart_wp_tidy)))]
+  | .first .throwing => #[pureExact do
+      `(DartSemantics.HeadStep.bubbleException_args (F := $(← F)) (mk := $(← mk))
+        (fun _ _ _ => rfl) rfl)]
+  | .first .returning => #[pureExact do
+      `(DartSemantics.HeadStep.bubbleReturn_args (F := $(← F)) (mk := $(← mk))
+        (fun _ _ _ => rfl) (fun _ _ => rfl) rfl)]
+  | .first .breaking => #[pureExact do
+      `(DartSemantics.HeadStep.bubbleBreak_args (F := $(← F)) (mk := $(← mk))
+        (fun _ _ _ => rfl) (fun _ _ _ => rfl) (fun _ _ => rfl) rfl)]
+  | .first _ => #[]
+
+/--
+The steps for the arguments `args` of a call, as `argsSteps` does, with the call's own lemmas
+(`tac_wp_bind_call` and the `HeadStep.bubble*_call` lemmas, whose context item, unlike the others,
+is written with the call's function and type as separate arguments). A call whose arguments have
+all completed normally has no step here (`wp_call` takes it).
+-/
+def callArgsSteps (env : Environment) (args : Expr) : Array Step :=
+  match argsState env args with
+  | .first .running => #[(.bind, do
+      evalTactic (← `(tactic| refine DartSemantics.tac_wp_bind_call (by rfl) (by rfl) ?_))
+      evalTactic (← `(tactic| dart_wp_tidy)))]
+  | .first .throwing => #[pureExact `(DartSemantics.HeadStep.bubbleException_call rfl)]
+  | .first .returning => #[pureExact `(DartSemantics.HeadStep.bubbleReturn_call rfl)]
+  | .first .breaking => #[pureExact `(DartSemantics.HeadStep.bubbleBreak_call rfl)]
+  | _ => #[]
+
+/--
+The last argument of `e`, if it's an application, and otherwise `e` itself (so that looking at an
+operand that isn't written out, such as a variable, is harmless).
+-/
+def lastArg (e : Expr) : Expr :=
+  (e.consumeMData.getAppArgs.back?.getD e).consumeMData
+
+/--
+The steps that can be taken for the expression `e` of a goal `Δ ⊢ WP e {{ Φ }}`, in the order to
+try them. (For the body of a running call, constructor or labeled statement that hasn't completed,
+both stepping into it and binding over it are listed: `wp_pures` steps in, and `wp_bind` binds. For
+a body of which it can't be told whether it has completed, stepping into it is listed as an
+`enterUnknown` step, which only `dart_wp_enter` takes.)
+The arguments of `e` are counted from the end (`arg 0` is the last), since the first arguments of
+a constructor of `LoweredExpr` are the type representation `τ` and its instance, which aren't
+written in the source.
+
+There are no steps for the forms whose next step involves the state, or a run-time subtype check,
+once their operands have completed normally (such as `varAt`, `as`, `propertyGet`, `new`, `call`
+and `letIn`), for a loop (which `wp_pures` would unroll forever), or for `unsupported`, which has no
+step.
+-/
+def stepsFor (env : Environment) (e : Expr) : Array Step :=
+  let args := e.getAppArgs
+  let arg (i : Nat) : Expr := args[args.size - 1 - i]!.consumeMData
+  let operand := operandSteps env
+  let pexact := pureExact
+  match e.getAppFn with
+  | .const c _ =>
+    match c with
+    -- Completed expressions.
+    | ``DartLang.LoweredExpr.val => #[valueStep ``DartSemantics.tac_wp_val]
+    | ``DartLang.LoweredExpr.throwing => #[valueStep ``DartSemantics.tac_wp_throwing]
+    | ``DartLang.LoweredExpr.returning => #[valueStep ``DartSemantics.tac_wp_returning]
+    | ``DartLang.LoweredExpr.breaking => #[valueStep ``DartSemantics.tac_wp_breaking]
+    -- Literals, declarations outside blocks, breaks and constants.
+    | ``DartLang.LoweredExpr.null => #[pexact `(DartSemantics.HeadStep.null)]
+    | ``DartLang.LoweredExpr.bool => #[pexact `(DartSemantics.HeadStep.bool)]
+    | ``DartLang.LoweredExpr.int => #[pexact `(DartSemantics.HeadStep.int)]
+    | ``DartLang.LoweredExpr.declare => #[pexact `(DartSemantics.HeadStep.declare)]
+    | ``DartLang.LoweredExpr.brk => #[pexact `(DartSemantics.HeadStep.brk)]
+    | ``DartLang.LoweredExpr.constant =>
+      -- A string constant's value is an object in the heap (`wp_const` takes its step).
+      if (arg 0).isAppOf ``DartLang.ConstValue.string then #[]
+      else #[pexact `(DartSemantics.HeadStep.constant rfl)]
+    -- Blocks. A declaration at the start is taken by `wp_alloc`.
+    | ``DartLang.LoweredExpr.block => blockSteps (arg 0)
+        `(DartSemantics.HeadStep.blockNil) `(tactic|
+          (refine DartSemantics.HeadStep.blockCons ?_; intro _ _ _ h; cases h))
+    | ``DartLang.LoweredExpr.blockExpr => blockSteps (arg 1)
+        `(DartSemantics.HeadStep.blockExprNil) `(tactic|
+          (refine DartSemantics.HeadStep.blockExprCons ?_; intro _ _ _ h; cases h))
+    -- Bodies of running calls and constructors, and labeled statements.
+    | ``DartLang.LoweredExpr.frame =>
+      match exprState env (arg 1) with
+      | .running => #[enterStep ``DartSemantics.tac_wp_frame, bindStep `(.frame _)]
+      | .unknown => #[enterStep ``DartSemantics.tac_wp_frame .enterUnknown]
+      | .val => #[pexact `(DartSemantics.HeadStep.frameVal)]
+      | .returning => #[pexact `(DartSemantics.HeadStep.frameReturning)]
+      | .throwing => bubbleSteps `(.frame _) .throwing
+      | _ => #[]
+    | ``DartLang.LoweredExpr.ctorFrame =>
+      match exprState env (arg 0) with
+      | .running => #[enterStep ``DartSemantics.tac_wp_ctorFrame, bindStep `(.ctorFrame)]
+      | .unknown => #[enterStep ``DartSemantics.tac_wp_ctorFrame .enterUnknown]
+      | .val => #[pexact `(DartSemantics.HeadStep.ctorFrameVal)]
+      | .returning => #[pexact `(DartSemantics.HeadStep.ctorFrameReturning)]
+      | .throwing => bubbleSteps `(.ctorFrame) .throwing
+      | _ => #[]
+    | ``DartLang.LoweredExpr.labeled =>
+      match exprState env (arg 0) with
+      | .running => #[enterStep ``DartSemantics.tac_wp_labeled, bindStep `(.labeled _)]
+      | .unknown => #[enterStep ``DartSemantics.tac_wp_labeled .enterUnknown]
+      | .val => #[pexact `(DartSemantics.HeadStep.labeledVal)]
+      | .breaking =>
+        -- A break out of this labeled statement, or else out of an outer one.
+        #[pexact `(DartSemantics.HeadStep.labeledBreak)] ++
+          bubbleSteps `(.labeled _) .breaking (labeled := true)
+      | st => bubbleSteps `(.labeled _) st
+    -- Assertions. Whether assertions are checked comes from the `SemanticParams` instance, when
+    -- it's concrete (`rfl`), or from a hypothesis in the Lean context (`assumption`).
+    | ``DartLang.LoweredExpr.assert =>
+      #[pexact `(DartSemantics.HeadStep.assertDisabled (by first | rfl | assumption)),
+        pexact `(DartSemantics.HeadStep.assertEnabled (by first | rfl | assumption))]
+    | ``DartLang.LoweredExpr.assertFail =>
+      let msg := arg 0
+      if msg.isAppOf ``Option.none then #[pexact `(DartSemantics.HeadStep.assertFailNone)]
+      else if msg.isAppOf ``Option.some then
+        operand `(.assertFail) msg.appArg! #[pexact `(DartSemantics.HeadStep.assertFailSome)]
+      else #[]
+    -- One operand, with a pure step once it has completed normally.
+    | ``DartLang.LoweredExpr.seq =>
+      operand `(.seq _) (arg 1) #[pexact `(DartSemantics.HeadStep.seq)]
+    | ``DartLang.LoweredExpr.ret =>
+      operand `(.ret) (arg 0) #[pexact `(DartSemantics.HeadStep.ret)]
+    | ``DartLang.LoweredExpr.nullCheck =>
+      let m := arg 0
+      let nullCheckNull := pexact `(DartSemantics.HeadStep.nullCheckNull)
+      -- The operand isn't the null object (which `cases` proves for a concrete value).
+      let nullCheck :=
+        pureStep `(tactic| (refine DartSemantics.HeadStep.nullCheck ?_; intro h; cases h))
+      operand `(.nullCheck) m <|
+        match (lastArg m).getAppFn with
+        | .const ``DartLang.Value.null _ => #[nullCheckNull]
+        | .const c _ => if (env.find? c).any (·.isCtor) then #[nullCheck]
+            else #[nullCheckNull, nullCheck]
+        | _ => #[nullCheckNull, nullCheck]
+    | ``DartLang.LoweredExpr.cond =>
+      let m₁ := arg 3
+      operand `(.cond _ _ _) m₁ <|
+        let v := lastArg m₁
+        let b := lastArg v
+        let condTrue := pexact `(DartSemantics.HeadStep.condTrue)
+        let condFalse := pexact `(DartSemantics.HeadStep.condFalse)
+        -- A condition that isn't written as a value or a boolean may still compute to `true` or
+        -- `false` (such as `decide (n < n)`, or a definition of a value); for a symbolic one,
+        -- both steps fail, and `wp_pures` stops. Another kind of value has no step.
+        match v.getAppFn with
+        | .const ``DartLang.Value.bool _ =>
+          if b.isConstOf ``Bool.true then #[condTrue]
+          else if b.isConstOf ``Bool.false then #[condFalse]
+          else #[condTrue, condFalse]
+        | .const c _ => if (env.find? c).any (·.isCtor) then #[] else #[condTrue, condFalse]
+        | _ => #[condTrue, condFalse]
+    | ``DartLang.LoweredExpr.check =>
+      operand `(.check _) (arg 0)
+        #[pexact `(DartSemantics.HeadStep.checkPass rfl),
+          pexact `(DartSemantics.HeadStep.checkFail rfl)]
+    | ``DartLang.LoweredExpr.intNeg =>
+      operand `(.intNeg _) (arg 0) #[pexact `(DartSemantics.HeadStep.intNeg rfl)]
+    -- Two operands, evaluated left to right, with a pure step once both have completed normally.
+    | ``DartLang.LoweredExpr.checkEq =>
+      operand `(.checkEqL _) (arg 1) <| operand `(.checkEqR _) (arg 0)
+        #[pexact `(DartSemantics.HeadStep.checkEqPass rfl),
+          pexact `(DartSemantics.HeadStep.checkEqFail rfl)]
+    | ``DartLang.LoweredExpr.intBin =>
+      operand `(.intBinL _ _ _) (arg 1) <| operand `(.intBinR _ _ _) (arg 0)
+        #[pexact `(DartSemantics.HeadStep.intBin rfl)]
+    | ``DartLang.LoweredExpr.primEq =>
+      operand `(.primEqL _) (arg 1) <| operand `(.primEqR _) (arg 0)
+        #[pexact `(DartSemantics.HeadStep.primEq rfl)]
+    | ``DartLang.LoweredExpr.identical =>
+      operand `(.identicalL _) (arg 1) <| operand `(.identicalR _) (arg 0)
+        #[pexact `(DartSemantics.HeadStep.identical rfl)]
+    -- Operands of forms whose own step involves the state, or a run-time subtype check.
+    | ``DartLang.LoweredExpr.as => operand `(.as _) (arg 1) #[]
+    | ``DartLang.LoweredExpr.is => operand `(.is _) (arg 1) #[]
+    | ``DartLang.LoweredExpr.propertyGet => operand `(.propertyGet _ _) (arg 2) #[]
+    | ``DartLang.LoweredExpr.variableSetAt => operand `(.variableSetAt _ _) (arg 0) #[]
+    | ``DartLang.LoweredExpr.letIn => operand `(.letIn _ _) (arg 1) #[]
+    | ``DartLang.LoweredExpr.checkPromotion => operand `(.checkPromotion _) (arg 0) #[]
+    | ``DartLang.LoweredExpr.superGet => operand `(.superGet _ _ _) (arg 3) #[]
+    | ``DartLang.LoweredExpr.initField =>
+      operand `(.initFieldL _ _) (arg 2) <| operand `(.initFieldR _ _) (arg 0) #[]
+    | ``DartLang.LoweredExpr.propertySet =>
+      operand `(.propertySetL _ _) (arg 2) <| operand `(.propertySetR _ _) (arg 0) #[]
+    | ``DartLang.LoweredExpr.superSet =>
+      operand `(.superSetL _ _ _) (arg 3) <| operand `(.superSetR _ _ _) (arg 0) #[]
+    -- Lists of operands.
+    | ``DartLang.LoweredExpr.call => callArgsSteps env (arg 1)
+    | ``DartLang.LoweredExpr.new =>
+      argsSteps env `((.new _ · _)) `((.new _ · · _)) (arg 1) #[]
+    | ``DartLang.LoweredExpr.concat =>
+      argsSteps env `((.concat ·)) `((.concat · ·)) (arg 0) #[]
+    | ``DartLang.LoweredExpr.initCtor =>
+      -- Once the receiver and arguments have completed normally, `super(args)` or `this(args)`
+      -- runs the constructor on the receiver (if it's an object: `HeadStep.initCtor_split`).
+      operand `(.initCtorRecv _ _) (arg 2) <|
+        argsSteps env `((.initCtor (.val _) _ ·)) `((.initCtorArgs _ _ · ·)) (arg 0)
+          -- `rfl` leaves the values as the computation of `splitVals` gave them, so they're then
+          -- computed out (`dsimp`).
+          #[(.pure, do
+            (pexact `(DartSemantics.HeadStep.initCtor_split rfl)).2
+            evalTactic (← `(tactic| try dsimp only [DartLang.LoweredExpr.splitVals])))]
+    | ``DartLang.LoweredExpr.methodCall =>
+      operand `(.methodCallRecv _ _ _) (arg 3) <|
+        argsSteps env `((.methodCall (.val _) _ · _)) `((.methodCallArgs _ _ · · _)) (arg 1) #[]
+    | ``DartLang.LoweredExpr.superCall =>
+      operand `(.superCallRecv _ _ _ _) (arg 4) <|
+        argsSteps env `((.superCall (.val _) _ _ · _)) `((.superCallArgs _ _ _ · · _)) (arg 1)
+          #[]
+    -- `var`, `varAt`, `variableSet`, `loop`, `ctorRun`, `unsupported`, and anything that isn't
+    -- written as a constructor.
+    | _ => #[]
+  | _ => #[]
+where
+  /--
+  The steps for a block (or block with a value) whose list of elements (or statements) is `ms`:
+  `nil` once they've all run, and `cons` when the first isn't a declaration (which `cons` proves
+  for a concrete first element).
+  -/
+  blockSteps (ms : Expr) (nil : TacticM Term) (cons : TacticM (TSyntax `tactic)) : Array Step :=
+    if ms.isAppOfArity ``List.nil 1 then #[pureExact nil]
+    else if ms.isAppOfArity ``List.cons 3 then
+      if ms.appFn!.appArg!.consumeMData.isAppOf ``DartLang.LoweredExpr.declare then #[]
+      else #[pureStep cons]
+    else #[]
+
+/--
+Take the first step for the goal whose kind `accept` allows, if there is one, and say what kind of
+step it took: `none` if the goal isn't a proof-mode goal `Δ ⊢ WP e {{ Φ }}`, or no such step can be
+taken (in which case the goal is unchanged).
+-/
+def stepOnce (accept : StepKind → Bool) : TacticM (Option StepKind) := do
+  if (← getGoals).isEmpty then return none
+  let tgt ← instantiateMVars (← getMainTarget)
+  let some q := proofModeConclusion? tgt | return none
+  let some e := wpExpr? q | return none
+  let env ← getEnv
+  for (kind, tac) in stepsFor env e do
+    if accept kind then
+      if ← runAtomic tac then return some kind
+  return none
+
+/--
+Take the first step for the goal whose kind `accept` allows (for the tactic `name`), or fail with
+an error that says that no such step can be taken (`what`).
+-/
+def stepOnceOrFail (name : String) (accept : StepKind → Bool) (what : String) :
+    TacticM Unit := do
+  if (← stepOnce accept).isNone then
+    throwError "{name}: {what}"
+
+/--
+Repeat taking a step of any kind, or removing a `▷` (by `inext`) from a goal that is one, until
+neither can be done (for `wp_pures`).
+-/
+partial def wpPuresLoop : TacticM Unit := do
+  if (← getGoals).isEmpty then return
+  let tgt ← instantiateMVars (← getMainTarget)
+  let some q := proofModeConclusion? tgt | return
+  if q.isAppOf ``Iris.BI.BIBase.later then
+    if ← runAtomic (evalTactic (← `(tactic| inext))) then wpPuresLoop
+  else if (← stepOnce (· != .enterUnknown)).isSome then wpPuresLoop
+
+/--
+Take every step that doesn't involve the state (see `wp_pures`): tidy the goal, then take steps
+(`wpPuresLoop`).
+-/
+def wpPures : TacticM Unit := do
+  evalTactic (← `(tactic| dart_wp_tidy))
+  wpPuresLoop
+
+end DartSemantics
+
+end
+
+/--
+When the expression has completed, replace its weakest precondition with the postcondition applied
+to its outcome.
+-/
+syntax (name := wpValue) "wp_value" : tactic
+
+@[inherit_doc wpValue, tactic wpValue]
+public meta def DartSemantics.evalWpValue : Lean.Elab.Tactic.Tactic := fun _ =>
+  DartSemantics.stepOnceOrFail "wp_value" (· == .value) "the expression hasn't completed"
+
+/--
+Take one head step that doesn't depend on, or change, the state. Running a loop (`HeadStep.loop`)
+isn't one of them: `wp_pures` would unroll it forever. Use the loop invariant rule (`wp_loop_inv`),
+or `wp_loop_step` to unroll one iteration.
+-/
+syntax (name := wpPure) "wp_pure" : tactic
+
+@[inherit_doc wpPure, tactic wpPure]
+public meta def DartSemantics.evalWpPure : Lean.Elab.Tactic.Tactic := fun _ =>
+  DartSemantics.stepOnceOrFail "wp_pure" (· == .pure) "no pure head step applies"
 
 /--
 Step into the body of a running call (`frame`), the initializers and body of a running constructor
-(`ctorFrame`), or the body of a labeled statement (`labeled`), which hasn't completed: the goal
-becomes a weakest precondition of the body, whose postcondition is that the goal's postcondition
-holds, one step later, of the outcome of the call, constructor or labeled statement
+(`ctorFrame`), or the body of a labeled statement (`labeled`), which hasn't completed, or of which
+it can't be told from how it's written whether it has (such as a variable that stands for the
+body): the goal becomes a weakest precondition of the body, whose postcondition is that the goal's
+postcondition holds, one step later, of the outcome of the call, constructor or labeled statement
 (`tac_wp_frame`, `tac_wp_ctorFrame` and `tac_wp_labeled`, with `framePost`, `ctorFramePost` and
-`labeledPost` unfolded). `apply`, unlike `refine`, elaborates the lemma before unifying its
-conclusion with the goal, so the type representation `τ` is inferred from the goal. Since
-`wp_pures` tries this before each binding step, it first checks cheaply that the goal is about one
-of these forms (`dart_guard_wp_head`), so that on any other goal it fails quickly.
+`labeledPost` unfolded). (`wp_pures` only steps into a body that hasn't completed.)
 -/
-syntax "dart_wp_enter" : tactic
+syntax (name := dartWpEnter) "dart_wp_enter" : tactic
 
-macro_rules
-  | `(tactic| dart_wp_enter) => `(tactic| dart_seal_wp
-    (dart_guard_wp_head
-     (first
-       | apply DartSemantics.tac_wp_frame
-       | apply DartSemantics.tac_wp_ctorFrame
-       | apply DartSemantics.tac_wp_labeled)
-     dart_wp_tidy))
+@[inherit_doc dartWpEnter, tactic dartWpEnter]
+public meta def DartSemantics.evalDartWpEnter : Lean.Elab.Tactic.Tactic := fun _ =>
+  DartSemantics.stepOnceOrFail "dart_wp_enter" (fun k => k == .enter || k == .enterUnknown)
+    "not a running call, constructor or labeled statement whose body hasn't completed"
+
+/--
+Focus on the subexpression in evaluation position, if it hasn't completed, by binding over one
+evaluation context item (`tac_wp_bind`, or `tac_wp_bind_call` and `tac_wp_bind_args` for an
+operand in a list). The body of a running call, constructor or labeled statement is in evaluation
+position too: `wp_bind` binds over it, where `wp_pures` steps into it (`dart_wp_enter`).
+-/
+syntax (name := wpBind) "wp_bind" : tactic
+
+@[inherit_doc wpBind, tactic wpBind]
+public meta def DartSemantics.evalWpBind : Lean.Elab.Tactic.Tactic := fun _ =>
+  DartSemantics.stepOnceOrFail "wp_bind" (· == .bind)
+    "no subexpression in evaluation position that hasn't completed"
 
 /--
 Take every step that doesn't involve the state: repeat `wp_value`, `wp_pure`, `dart_wp_enter` and
-`wp_bind` until none applies. When a body that `dart_wp_enter` stepped into completes, the goal is
-the postcondition one step later (`▷`); `inext` then removes the `▷` (only tried on a goal that is
-a `▷`: `dart_guard_later`), so that the steps after the call, constructor or labeled statement can
-be taken too.
+`wp_bind` (preferring to step into a body rather than bind over it) until none applies. It only
+steps into a body that hasn't completed, as written: not into one of which that can't be told (such
+as a member's body that `dart_bind_params` hasn't computed yet), which `dart_wp_enter` on its own
+does step into. When a body that it stepped into completes, the goal is the postcondition one step
+later (`▷`);
+`inext` then removes the `▷`, so that the steps after the call, constructor or labeled statement can
+be taken too. It never fails: if no step can be taken, it leaves the goal as it is (after tidying
+it).
 -/
-syntax "wp_pures" : tactic
+syntax (name := wpPures) "wp_pures" : tactic
 
-macro_rules
-  | `(tactic| wp_pures) => `(tactic| dart_seal_wp
-    (dart_wp_tidy
-     repeat (first | wp_value | wp_pure | dart_wp_enter | wp_bind | (dart_guard_later; inext))))
+@[inherit_doc wpPures, tactic wpPures]
+public meta def DartSemantics.evalWpPures : Lean.Elab.Tactic.Tactic := fun _ =>
+  DartSemantics.wpPures
 
 /--
 `dart_resolve_simp` simplifies the goal after variables have been resolved to cells (by a
@@ -1290,7 +1578,7 @@ macro_rules
 
 /--
 `wp_loop_step` takes the step of a loop that runs its body once, and then the loop again (which
-`wp_pures` doesn't take; see `dart_pure_head_step`).
+`wp_pures` doesn't take; see `wp_pure`).
 -/
 syntax "wp_loop_step" : tactic
 

@@ -117,9 +117,6 @@ variable [P : SemanticParams SimpleType]
 
 include hlc
 
--- The proof steps through the whole body, which takes more than the default budget of
--- `maxHeartbeats` (Lean's limit on the work a single declaration may take to elaborate).
-set_option maxHeartbeats 400000 in
 /--
 `sumTo` meets its specification (`FunSpec "sumTo" sumToPre sumToPost`), if the function table
 declares it as `sumToDecl` (`hf`), and its integer mode is `checked` (`hmode`).
