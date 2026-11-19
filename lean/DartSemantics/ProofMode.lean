@@ -1110,7 +1110,10 @@ macro_rules
 declaration, a let expression, or binding a function's formal parameters): it computes
 `LoweredExpr.resolve` and its helpers for lists of expressions (`resolveList`) and for the rest of
 a block (`resolveBlock`, which stops at a redeclaration of the variable, so it needs whether a
-statement declares it: `declaresVar`), and the conditionals that comparing variables leaves.
+statement declares it: `declaresVar`), and the conditionals that comparing variables leaves. It
+also computes the other operations whose equation lemmas are in the simp set `dart_bind_simp`
+(`bindVariables`, `withIntMode`, `withSuperclass` and `SemanticParams.memberBody`; see
+`BindAttr.lean`, which explains why they come from a simp set rather than a list of definitions).
 A comparison `(v == x) = true` (from `declaresVar`, and the disjunctions that `List.any` makes of
 them) becomes `v = x` (`Bool.or_eq_true`, `beq_iff_eq`), the same form as `resolve`'s own
 `if v = x`: `simp` closes it when `v` and `x` are the same, and otherwise a lemma `v ≠ x` passed
@@ -1124,12 +1127,10 @@ syntax "dart_resolve_simp" (" [" Lean.Parser.Tactic.simpLemma,* "]")? : tactic
 macro_rules
   | `(tactic| dart_resolve_simp) => `(tactic| dart_resolve_simp [])
   | `(tactic| dart_resolve_simp [$extra,*]) => `(tactic|
-    simp (config := { decide := true }) only [DartLang.LoweredExpr.resolve,
-      DartLang.LoweredExpr.resolveList, DartLang.LoweredExpr.resolveBlock,
-      DartLang.LoweredExpr.declaresVar, List.any_cons, List.any_nil, Bool.or_false,
-      Bool.false_or, Bool.true_or, Bool.or_true, Bool.or_eq_true, beq_iff_eq, _root_.or_true,
-      _root_.true_or, _root_.or_false, _root_.false_or, ite_true, ite_false, Bool.false_eq_true,
-      ↓reduceIte, $extra,*])
+    simp (config := { decide := true }) only [dart_bind_simp, List.any_cons, List.any_nil,
+      Bool.or_false, Bool.false_or, Bool.true_or, Bool.or_true, Bool.or_eq_true, beq_iff_eq,
+      _root_.or_true, _root_.true_or, _root_.or_false, _root_.false_or, ite_true, ite_false,
+      Bool.false_eq_true, ↓reduceIte, $extra,*])
 
 /--
 `wp_alloc ℓ H` takes the step of a declaration at the start of a block (or of the statements of a
@@ -1333,17 +1334,15 @@ Bind the formal parameters of a function's body to their cells, after `wp_call` 
 `(body.withIntMode mode).bindVariables (params.zip ℓs)`, setting the mode of each integer operator
 in the body and resolving each parameter in the body to its cell. Likewise for the body of a member
 or constructor (`SemanticParams.memberBody`), which also binds `this`, and fills in the `super`
-slots.
+slots. This is `dart_resolve_simp`, whose simp set `dart_bind_simp` computes these operations. When
+resolving one parameter needs to tell it apart from another variable (a lemma `v ≠ x`), use
+`dart_resolve_simp [v_ne_x, …]` instead.
 -/
 syntax "dart_bind_params" : tactic
 
 macro_rules
   | `(tactic| dart_bind_params) => `(tactic|
-    dart_resolve_simp [List.zip_cons_cons, List.zip_nil_left, List.zip_nil_right,
-      DartLang.LoweredExpr.bindVariables, List.foldl_cons, List.foldl_nil,
-      DartLang.LoweredExpr.withIntMode, DartLang.LoweredExpr.withIntModeList,
-      DartSemantics.SemanticParams.memberBody, DartLang.LoweredExpr.withSuperclass,
-      DartLang.LoweredExpr.withSuperclassList])
+    dart_resolve_simp)
 
 /--
 `wp_new hk hc` takes the step of an instance creation by constructor `k` whose arguments are all

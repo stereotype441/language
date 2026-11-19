@@ -660,6 +660,68 @@ example : ⊢@{IProp GF} WP (LoweredExpr.letIn (τ := SimpleType) tInt (.int 5)
   ipureintro
   trivial
 
+/-!
+### Binding parameters
+
+`dart_bind_params` and `dart_resolve_simp` compute the binding of a function's or member's
+parameters to their cells completely, however many there are.
+-/
+
+/-- A parameter `x` of type `int`. -/
+def xInt : Variable := { name := "x", type := int }
+
+/-- A member's `this`. -/
+def thisV : Variable := { name := "this", type := ObjectQ }
+
+/-- A member's parameter `a` of type `int`. -/
+def argV : Variable := { name := "a", type := int }
+
+omit hlc P in
+/-- The variables `y` and `x` are different. -/
+theorem y_ne_x : yInt ≠ xInt := by simp [yInt, xInt]
+
+omit hlc P in
+/-- The variables `a` and `this` are different. -/
+theorem arg_ne_this : argV ≠ thisV := by simp [argV, thisV]
+
+omit hlc P in
+/--
+The body of `int first(int x, int y) => x;`, with both parameters bound: `x` is resolved to its
+cell, and binding `y` leaves it alone, without a lemma that `x` and `y` are different.
+-/
+example (ℓx ℓy : Loc) :
+    (LoweredExpr.var (τ := SimpleType) xInt int).bindVariables ([xInt, yInt].zip [ℓx, ℓy]) =
+      .varAt xInt int ℓx := by
+  dart_bind_params
+
+omit hlc P in
+/--
+The body of `int add(int x, int y) => x + y;` in integer mode `checked`, with both parameters
+bound: binding `x` needs to know that `y` isn't `x` (`y_ne_x`).
+-/
+example (ℓx ℓy : Loc) :
+    ((LoweredExpr.intBin (τ := SimpleType) .add none (.var xInt int) (.var yInt int)).withIntMode
+      .checked).bindVariables ([xInt, yInt].zip [ℓx, ℓy]) =
+      .intBin .add (some .checked) (.varAt xInt int ℓx) (.varAt yInt int ℓy) := by
+  dart_resolve_simp [y_ne_x]
+
+omit hlc in
+/--
+The body of a method `m(int a) { return a; }` of a class `C`, ready to run (`memberBody`): `this`
+and `a` are bound to their cells.
+-/
+example (ℓt ℓa : Loc) :
+    P.memberBody "C.m" "C" [thisV, argV] (.ret (.var argV int)) [ℓt, ℓa] =
+      .ret (.varAt argV int ℓa) := by
+  dart_resolve_simp [arg_ne_this]
+
+omit hlc P in
+/-- `dart_resolve_simp` also resolves variables under a binder. -/
+example (ℓx : Loc) :
+    ∀ (_h : True), (LoweredExpr.var (τ := SimpleType) xInt int).resolve xInt ℓx =
+      .varAt xInt int ℓx := by
+  dart_resolve_simp
+
 end DartSemantics.Tests.Specs
 
 namespace DartSemantics.Tests.Specs.Generic

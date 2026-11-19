@@ -1,6 +1,7 @@
 module
 public import DartLang.Lowered
 public import DartLang.PrettyPrint
+public import DartSemantics.BindAttr
 
 /-!
 # Resolving variables to heap cells
@@ -143,6 +144,17 @@ starts with binding them to cells allocated in the initial state.
 public def LoweredExpr.bindVariables (bindings : List (Variable × Loc)) (m : LoweredExpr) :
     LoweredExpr :=
   bindings.foldl (fun m (x, ℓ) => m.resolve x ℓ) m
+
+/-
+Record the equation lemmas of the binding operations, and of the operations that fill in a function
+body's integer modes and `super` slots, in the simp set `dart_bind_simp`, so that they're generated
+once, here, rather than in each file whose proofs compute these operations (see `BindAttr.lean`).
+The list lemmas compute the `List.zip` and `List.foldl` that `bindVariables` uses.
+-/
+attribute [dart_bind_simp] LoweredExpr.resolve LoweredExpr.resolveList LoweredExpr.resolveBlock
+  LoweredExpr.declaresVar LoweredExpr.bindVariables LoweredExpr.withIntMode
+  LoweredExpr.withIntModeList LoweredExpr.withSuperclass LoweredExpr.withSuperclassList
+  List.zip_cons_cons List.zip_nil_left List.zip_nil_right List.foldl_cons List.foldl_nil
 
 end DartLang
 

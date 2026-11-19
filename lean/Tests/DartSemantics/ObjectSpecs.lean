@@ -307,7 +307,7 @@ theorem value_spec (hval : P.members "Counter.value" = some valueDecl)
 
 -- The proof steps through the whole body, which takes more than the default budget of
 -- `maxHeartbeats` (Lean's limit on the work a single declaration may take to elaborate).
-set_option maxHeartbeats 800000 in
+set_option maxHeartbeats 400000 in
 /--
 `countTo` meets its specification (`FunSpec "countTo" countToPre countToPost`), if the program's
 tables declare `countTo` as `countToDecl` (`hf`), `Counter` as `counterDecl` (`hcls`), its

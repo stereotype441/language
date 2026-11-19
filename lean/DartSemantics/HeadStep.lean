@@ -152,6 +152,10 @@ public def SemanticParams.memberBody (P : SemanticParams τ) (key holder : Strin
   ((body.withIntMode (P.intModeOf key)).withSuperclass (P.superclassOf holder)).bindVariables
     (xs.zip ℓs)
 
+-- Computed in proofs with the simp set `dart_bind_simp`, like the operations it uses (see
+-- `BindAttr.lean`).
+attribute [dart_bind_simp] SemanticParams.memberBody
+
 /--
 `PassesPromotionCheck σ v T` says that in state `σ`, value `v` passes the promotion check against
 type `T` (see the module documentation). When `SemanticParams.promotionChecks` is

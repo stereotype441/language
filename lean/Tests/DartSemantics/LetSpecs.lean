@@ -81,9 +81,6 @@ variable [P : SemanticParams SimpleType]
 
 include hlc
 
--- The proof steps through the whole body, which takes more than the default budget of
--- `maxHeartbeats` (Lean's limit on the work a single declaration may take to elaborate).
-set_option maxHeartbeats 400000 in
 /--
 `f` meets its specification (`FunSpec "f" fPre fPost`), if the function table declares it as
 `fDecl` (`hf`), and its integer mode is `checked` (`hmode`).
