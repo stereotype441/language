@@ -914,13 +914,45 @@ macro_rules
       List.cons_append, List.nil_append, String.reduceEq, String.reduceNe, String.reduceBEq])
 
 /--
+Run `x` with `Iris.Wp.wp` (iris-lean's weakest precondition) and `Iris.ProofMode.Entails'` (proof
+mode's form of `⊢`) *sealed*: while `x` runs, Lean's unifier treats them as opaque constants and
+doesn't unfold their definitions. The program-logic tactics below try many lemmas against a goal
+`Δ ⊢ WP e {{ Φ }}`, and most attempts fail because `e` has the wrong shape. Without sealing, each
+failing attempt can unfold `wp` (a fixpoint) and `Entails'` before giving up, which makes it many
+times slower than seeing at once that the shapes differ.
+
+Rocq Iris seals `wp` for this reason; iris-lean currently doesn't, and a `module` file can't make
+an imported constant irreducible (without `allowUnsafeReducibility`), so the sealing is done here,
+only while these tactics run: `Lean.Meta.withCanUnfoldPred` replaces, for the duration of `x`, the
+test the unifier uses to decide whether it may unfold a definition, and the test below says no for
+these two constants and defers to Lean's default test (`canUnfoldDefault`) for everything else.
+Outside these tactics, nothing changes.
+-/
+public meta def DartSemantics.withSealedWp {α : Type} (x : Lean.Elab.Tactic.TacticM α) :
+    Lean.Elab.Tactic.TacticM α :=
+  Lean.Meta.withCanUnfoldPred (fun cfg info => do
+    if info.name == ``Iris.Wp.wp || info.name == ``Iris.ProofMode.Entails' then
+      return false
+    Lean.Meta.canUnfoldDefault cfg info) x
+
+/--
+`dart_seal_wp tacs` runs the tactics `tacs` with `wp` and `Entails'` sealed (see `withSealedWp`).
+The `wp_*` tactics below run their steps this way.
+-/
+syntax (name := dartSealWp) "dart_seal_wp " tacticSeq : tactic
+
+@[inherit_doc dartSealWp, tactic dartSealWp]
+public meta def DartSemantics.evalDartSealWp : Lean.Elab.Tactic.Tactic := fun stx =>
+  DartSemantics.withSealedWp (Lean.Elab.Tactic.evalTactic stx[1])
+
+/--
 When the expression has completed, replace its weakest precondition with the postcondition applied
 to its outcome.
 -/
 syntax "wp_value" : tactic
 
 macro_rules
-  | `(tactic| wp_value) => `(tactic|
+  | `(tactic| wp_value) => `(tactic| dart_seal_wp
     ((first
       | refine DartSemantics.tac_wp_val ?_
       | refine DartSemantics.tac_wp_throwing ?_
@@ -931,7 +963,7 @@ macro_rules
 syntax "wp_pure" : tactic
 
 macro_rules
-  | `(tactic| wp_pure) => `(tactic|
+  | `(tactic| wp_pure) => `(tactic| dart_seal_wp
     (apply DartSemantics.tac_wp_pure
      · rfl
      · intro _
@@ -943,7 +975,7 @@ macro_rules
 syntax "wp_bind" : tactic
 
 macro_rules
-  | `(tactic| wp_bind) => `(tactic|
+  | `(tactic| wp_bind) => `(tactic| dart_seal_wp
     ((first
       | refine DartSemantics.tac_wp_bind .nullCheck (by rfl) ?_
       | refine DartSemantics.tac_wp_bind (.as _) (by rfl) ?_
@@ -1048,7 +1080,7 @@ of these forms (`dart_guard_wp_head`), so that on any other goal it fails quickl
 syntax "dart_wp_enter" : tactic
 
 macro_rules
-  | `(tactic| dart_wp_enter) => `(tactic|
+  | `(tactic| dart_wp_enter) => `(tactic| dart_seal_wp
     (dart_guard_wp_head
      (first
        | apply DartSemantics.tac_wp_frame
@@ -1066,7 +1098,7 @@ be taken too.
 syntax "wp_pures" : tactic
 
 macro_rules
-  | `(tactic| wp_pures) => `(tactic|
+  | `(tactic| wp_pures) => `(tactic| dart_seal_wp
     (dart_wp_tidy
      repeat (first | wp_value | wp_pure | dart_wp_enter | wp_bind | (dart_guard_later; inext))))
 
@@ -1104,7 +1136,7 @@ variable in the rest of the block (and in the value, unless a later statement re
 syntax "wp_alloc " ident ppSpace ident : tactic
 
 macro_rules
-  | `(tactic| wp_alloc $l $h) => `(tactic|
+  | `(tactic| wp_alloc $l $h) => `(tactic| dart_seal_wp
     ((first
        | refine DartSemantics.tac_wp_blockDeclare ?_
        | refine DartSemantics.tac_wp_blockExpr_declare ?_)
@@ -1120,7 +1152,7 @@ expression's body.
 syntax "wp_let " ident ppSpace ident : tactic
 
 macro_rules
-  | `(tactic| wp_let $l $h) => `(tactic|
+  | `(tactic| wp_let $l $h) => `(tactic| dart_seal_wp
     (refine DartSemantics.tac_wp_letIn ?_
      inext
      iintro %$l $h:ident
@@ -1175,7 +1207,7 @@ goals after the main one. Afterwards, `H` is back in the context.
 syntax "wp_load " ident : tactic
 
 macro_rules
-  | `(tactic| wp_load $h) => `(tactic|
+  | `(tactic| wp_load $h) => `(tactic| dart_seal_wp
     (first
       | (apply DartSemantics.tac_wp_load
          iframe $h:ident
@@ -1209,7 +1241,7 @@ one.
 syntax "wp_store " ident : tactic
 
 macro_rules
-  | `(tactic| wp_store $h) => `(tactic|
+  | `(tactic| wp_store $h) => `(tactic| dart_seal_wp
     (apply DartSemantics.tac_wp_store
      iframe $h:ident
      rotate_left
@@ -1234,7 +1266,7 @@ satisfies the postcondition.
 syntax "wp_call " term : tactic
 
 macro_rules
-  | `(tactic| wp_call $hf) => `(tactic|
+  | `(tactic| wp_call $hf) => `(tactic| dart_seal_wp
     (refine DartSemantics.tac_wp_call (by rfl) $hf (by rfl) ?_
      inext))
 
@@ -1247,7 +1279,7 @@ precondition, and that the postcondition implies the goal's postcondition
 syntax "wp_call_spec " ident : tactic
 
 macro_rules
-  | `(tactic| wp_call_spec $h) => `(tactic|
+  | `(tactic| wp_call_spec $h) => `(tactic| dart_seal_wp
     (apply DartSemantics.tac_wp_call_spec (by rfl)
      isplitr
      · iexact $h:ident))
@@ -1259,7 +1291,7 @@ macro_rules
 syntax "wp_loop_step" : tactic
 
 macro_rules
-  | `(tactic| wp_loop_step) => `(tactic|
+  | `(tactic| wp_loop_step) => `(tactic| dart_seal_wp
     (refine DartSemantics.tac_wp_pure rfl (fun _ => DartSemantics.HeadStep.loop) ?_
      inext))
 
@@ -1273,7 +1305,7 @@ normally, and the loop's postcondition otherwise (one iteration preserves the in
 syntax "wp_loop_inv " term : tactic
 
 macro_rules
-  | `(tactic| wp_loop_inv $I) => `(tactic|
+  | `(tactic| wp_loop_inv $I) => `(tactic| dart_seal_wp
     ((apply DartSemantics.tac_wp_loop_inv $I) <;> dart_wp_tidy))
 
 /--
@@ -1284,7 +1316,7 @@ that the exact result is in 64-bit range, and then the main goal, with the resul
 syntax "wp_int_checked" : tactic
 
 macro_rules
-  | `(tactic| wp_int_checked) => `(tactic|
+  | `(tactic| wp_int_checked) => `(tactic| dart_seal_wp
     (apply DartSemantics.tac_wp_intBin_checked
      · rfl
      rotate_left
@@ -1321,7 +1353,7 @@ constructor and then evaluating to the object satisfies the postcondition.
 syntax "wp_new " term:max ppSpace term:max : tactic
 
 macro_rules
-  | `(tactic| wp_new $hk $hc) => `(tactic|
+  | `(tactic| wp_new $hk $hc) => `(tactic| dart_seal_wp
     (refine DartSemantics.tac_wp_new (by rfl) $hk $hc ?_
      inext))
 
@@ -1335,7 +1367,7 @@ postcondition.
 syntax "wp_ctor_run " term : tactic
 
 macro_rules
-  | `(tactic| wp_ctor_run $hk) => `(tactic|
+  | `(tactic| wp_ctor_run $hk) => `(tactic| dart_seal_wp
     (refine DartSemantics.tac_wp_ctorRun $hk (by rfl) ?_
      inext))
 
@@ -1351,7 +1383,7 @@ postcondition.
 syntax "wp_method " term:max ppSpace term:max : tactic
 
 macro_rules
-  | `(tactic| wp_method $hd $hm) => `(tactic|
+  | `(tactic| wp_method $hd $hm) => `(tactic| dart_seal_wp
     (apply DartSemantics.tac_wp_methodCall (by rfl) $hd $hm (by rfl)
      isplitr
      · iassumption
@@ -1368,7 +1400,7 @@ implies the goal's postcondition one step later (`Pre (.obj ℓ :: vs) ∗ ▷ �
 syntax "wp_method_spec " ident ppSpace term:max ppSpace term:max : tactic
 
 macro_rules
-  | `(tactic| wp_method_spec $h $hd $hm) => `(tactic|
+  | `(tactic| wp_method_spec $h $hd $hm) => `(tactic| dart_seal_wp
     (apply DartSemantics.tac_wp_method_spec (by rfl) $hd $hm (by rfl)
      isplitr
      · iassumption
@@ -1385,7 +1417,7 @@ units (`ℓ ↦{.discard} .string cu`), and `Hc` saying that it's the constant's
 syntax "wp_const " ident ppSpace ident ppSpace ident : tactic
 
 macro_rules
-  | `(tactic| wp_const $l $hl $hc) => `(tactic|
+  | `(tactic| wp_const $l $hl $hc) => `(tactic| dart_seal_wp
     (refine DartSemantics.tac_wp_constant_string ?_
      inext
      iintro %$l #$hl:ident #$hc:ident
@@ -1415,7 +1447,7 @@ string, its persistent points-to `H`, and `Hf` saying that it's newly allocated 
 syntax "wp_concat " term:max ppSpace ident ppSpace ident ppSpace ident : tactic
 
 macro_rules
-  | `(tactic| wp_concat $cus $l $h $hf) => `(tactic|
+  | `(tactic| wp_concat $cus $l $h $hf) => `(tactic| dart_seal_wp
     (refine DartSemantics.tac_wp_concat (cus := $cus) (by rfl) ?_
      dart_wp_tidy
      isplitr
