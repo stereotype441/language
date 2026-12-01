@@ -1231,6 +1231,128 @@ public theorem EctxItem.fill_inj {Ki₁ Ki₂ : EctxItem} {e₁ e₂ : LoweredEx
   case identicalR.identicalL => exact absurd (LoweredExpr.identical.inj h).1.symm (h₂ _)
   all_goals simp_all
 
+/-- Whether `m` is a value (`.val v` for some `v`). -/
+@[expose]
+public def LoweredExpr.isVal : LoweredExpr → Bool
+  | .val _ => true
+  | _ => false
+
+/--
+The expressions in a list (such as a call's arguments) that can be in the hole of an evaluation
+context item: the first expression, and each later one if all the expressions before it are values.
+-/
+@[expose]
+public def LoweredExpr.argHoles : List LoweredExpr → List LoweredExpr
+  | [] => []
+  | m :: ms => m :: if m.isVal then argHoles ms else []
+
+/--
+The subexpressions of `m` that can be in the hole of an evaluation context item: if `m` is
+`Ki.fill m'`, then `m'` is one of them (`EctxItem.mem_holes_fill`), and the others are values,
+unless `m'` is (`EctxItem.eq_or_val_of_mem_holes_fill`). Listing them lets a proof about every
+head step of an expression with a hole go one head-step rule at a time, rather than one rule and
+context item at a time.
+-/
+@[expose]
+public def LoweredExpr.holes : LoweredExpr → List LoweredExpr
+  | .nullCheck m => [m]
+  | .as m _ => [m]
+  | .is m _ => [m]
+  | .cond m _ _ _ => [m]
+  | .propertyGet m _ _ => [m]
+  | .seq m _ => [m]
+  | .variableSetAt _ _ m => [m]
+  | .call _ ms _ => argHoles ms
+  | .ret m => [m]
+  | .check _ m => [m]
+  | .checkEq m₁ m₂ => argHoles [m₁, m₂]
+  | .labeled _ m => [m]
+  | .intBin _ _ m₁ m₂ => argHoles [m₁, m₂]
+  | .intNeg _ m => [m]
+  | .primEq m₁ m₂ => argHoles [m₁, m₂]
+  | .frame m _ => [m]
+  | .new _ ms _ => argHoles ms
+  | .initCtor m _ ms => argHoles (m :: ms)
+  | .initField m₁ _ m₂ => argHoles [m₁, m₂]
+  | .propertySet m₁ _ m₂ => argHoles [m₁, m₂]
+  | .ctorFrame m => [m]
+  | .methodCall m _ ms _ => argHoles (m :: ms)
+  | .superCall m _ _ ms _ => argHoles (m :: ms)
+  | .superGet m _ _ _ => [m]
+  | .superSet m₁ _ _ m₂ => argHoles [m₁, m₂]
+  | .checkPromotion _ m => [m]
+  | .identical m₁ m₂ => argHoles [m₁, m₂]
+  | _ => []
+
+omit Γ in
+/--
+In a list of values, every expression can be in the hole of an evaluation context item
+(`argHoles (vs.map .val) = vs.map .val`).
+-/
+@[simp]
+public theorem LoweredExpr.argHoles_map_val (vs : List Value) :
+    argHoles (vs.map .val) = vs.map .val := by
+  induction vs with
+  | nil => rfl
+  | cons v vs ih => simp [argHoles, isVal, ih]
+
+omit Γ in
+/--
+After values `vs`, `m` can be in the hole of an evaluation context item (`m ∈ argHoles (vs.map .val
+++ m :: ms)`).
+-/
+public theorem LoweredExpr.mem_argHoles_map_val_append (vs : List Value) (m : LoweredExpr)
+    (ms : List LoweredExpr) : m ∈ argHoles (vs.map .val ++ m :: ms) := by
+  induction vs with
+  | nil => simp [argHoles]
+  | cons v vs ih => simp [argHoles, isVal, ih]
+
+omit Γ in
+/--
+If `m` isn't a value (`hm`) and `m'` is in `argHoles (vs.map .val ++ m :: ms)` (`h`), then `m'` is
+`m` or a value (`m' = m ∨ ∃ v, m' = .val v`): the list stops at `m`.
+-/
+public theorem LoweredExpr.eq_or_val_of_mem_argHoles {vs : List Value} {m m' : LoweredExpr}
+    {ms : List LoweredExpr} (hm : m.isVal = false) (h : m' ∈ argHoles (vs.map .val ++ m :: ms)) :
+    m' = m ∨ ∃ v, m' = .val v := by
+  induction vs with
+  | nil =>
+    simp only [List.map_nil, List.nil_append, argHoles, hm, Bool.false_eq_true, ↓reduceIte,
+      List.mem_singleton] at h
+    exact .inl h
+  | cons v vs ih =>
+    simp only [List.map_cons, List.cons_append, argHoles, isVal, ↓reduceIte,
+      List.mem_cons] at h
+    rcases h with rfl | h
+    · exact .inr ⟨v, rfl⟩
+    · exact ih h
+
+omit Γ in
+/-- `m` is a hole of `Ki.fill m` (`m ∈ (Ki.fill m).holes`). -/
+public theorem EctxItem.mem_holes_fill (Ki : EctxItem) (m : LoweredExpr) :
+    m ∈ (Ki.fill m).holes := by
+  cases Ki <;> simp only [fill, LoweredExpr.holes, List.mem_singleton]
+  all_goals first
+    | exact LoweredExpr.mem_argHoles_map_val_append _ _ _
+    | exact LoweredExpr.mem_argHoles_map_val_append [] _ _
+    | exact LoweredExpr.mem_argHoles_map_val_append [_] _ _
+    | simpa using LoweredExpr.mem_argHoles_map_val_append (_ :: _) _ _
+
+omit Γ in
+/--
+If `m` isn't a value (`hm`) and `m'` is a hole of `Ki.fill m` (`h`), then `m'` is `m` or a value
+(`m' = m ∨ ∃ v, m' = .val v`).
+-/
+public theorem EctxItem.eq_or_val_of_mem_holes_fill {Ki : EctxItem} {m m' : LoweredExpr}
+    (hm : m.isVal = false) (h : m' ∈ (Ki.fill m).holes) : m' = m ∨ ∃ v, m' = .val v := by
+  cases Ki <;> simp only [fill, LoweredExpr.holes, List.mem_singleton] at h
+  all_goals first
+    | exact .inl h
+    | exact LoweredExpr.eq_or_val_of_mem_argHoles hm h
+    | exact LoweredExpr.eq_or_val_of_mem_argHoles (vs := []) hm h
+    | exact LoweredExpr.eq_or_val_of_mem_argHoles (vs := [_]) hm h
+    | exact LoweredExpr.eq_or_val_of_mem_argHoles (vs := _ :: _) hm (by simpa using h)
+
 /--
 Plug `m` into the hole of the evaluation context `k`, a list of context items, innermost first.
 -/

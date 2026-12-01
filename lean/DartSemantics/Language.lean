@@ -65,59 +65,27 @@ public theorem HeadStep.toOutcome?_eq_none {e e' : LoweredExpr} {σ σ' : State}
   cases h <;> first | rfl | exact EctxItem.toOutcome?_fill _ _
 
 /--
+Every hole of an expression `E` that takes a head step (`h`) has completed
+(`∀ m ∈ E.holes, m.toOutcome?.isSome`): a head step either uses the values in its expression's
+holes, or propagates the exception thrown, the return or the break in progress in one of them.
+-/
+public theorem HeadStep.isSome_toOutcome?_of_mem_holes {E E' : LoweredExpr} {σ σ' : State}
+    (h : HeadStep E σ E' σ') : ∀ m ∈ E.holes, m.toOutcome?.isSome := by
+  cases h
+  case bubbleException | bubbleReturn | bubbleBreak =>
+    intro m hm
+    rcases EctxItem.eq_or_val_of_mem_holes_fill rfl hm with rfl | ⟨v, rfl⟩ <;> rfl
+  all_goals simp [LoweredExpr.holes, LoweredExpr.argHoles, LoweredExpr.isVal,
+    LoweredExpr.toOutcome?]
+
+/--
 If `Ki.fill e` takes a head step (`h`), then `e` has completed (`e.toOutcome?.isSome`): each head
 step of an expression with a hole either uses the completed value in the hole, or propagates the
 exception thrown, the return or the break in progress there.
 -/
 public theorem HeadStep.isSome_toOutcome?_of_fill {Ki : EctxItem} {e e' : LoweredExpr}
-    {σ σ' : State} (h : HeadStep (Ki.fill e) σ e' σ') : e.toOutcome?.isSome := by
-  by_cases hv : ∃ v, e = .val v
-  · obtain ⟨v, rfl⟩ := hv
-    rfl
-  have hv' : ∀ v, e ≠ .val v := fun v he => hv ⟨v, he⟩
-  generalize hE : Ki.fill e = E at h
-  cases h with
-  | bubbleException =>
-    rename_i Ki' _
-    obtain ⟨-, rfl⟩ := EctxItem.fill_inj hv' (by simp) hE
-    rfl
-  | bubbleReturn =>
-    rename_i Ki' _ _
-    obtain ⟨-, rfl⟩ := EctxItem.fill_inj hv' (by simp) hE
-    rfl
-  | bubbleBreak =>
-    rename_i Ki' _ _ _
-    obtain ⟨-, rfl⟩ := EctxItem.fill_inj hv' (by simp) hE
-    rfl
-  | call =>
-    cases Ki <;> simp only [EctxItem.fill, reduceCtorEq, LoweredExpr.call.injEq] at hE
-    obtain ⟨-, hl, -⟩ := hE
-    obtain ⟨v, rfl⟩ := LoweredExpr.eq_val_of_map_val_append hl
-    exact absurd rfl (hv' v)
-  | new =>
-    cases Ki <;> simp only [EctxItem.fill, reduceCtorEq, LoweredExpr.new.injEq] at hE
-    obtain ⟨-, hl, -⟩ := hE
-    obtain ⟨v, rfl⟩ := LoweredExpr.eq_val_of_map_val_append hl
-    exact absurd rfl (hv' v)
-  | initCtor =>
-    cases Ki <;> simp only [EctxItem.fill, reduceCtorEq, LoweredExpr.initCtor.injEq] at hE
-    · exact absurd hE.1 (hv' _)
-    · obtain ⟨-, -, hl⟩ := hE
-      obtain ⟨v, rfl⟩ := LoweredExpr.eq_val_of_map_val_append hl
-      exact absurd rfl (hv' v)
-  | methodCall =>
-    cases Ki <;> simp only [EctxItem.fill, reduceCtorEq, LoweredExpr.methodCall.injEq] at hE
-    · exact absurd hE.1 (hv' _)
-    · obtain ⟨-, -, hl, -⟩ := hE
-      obtain ⟨v, rfl⟩ := LoweredExpr.eq_val_of_map_val_append hl
-      exact absurd rfl (hv' v)
-  | superCall =>
-    cases Ki <;> simp only [EctxItem.fill, reduceCtorEq, LoweredExpr.superCall.injEq] at hE
-    · exact absurd hE.1 (hv' _)
-    · obtain ⟨-, -, -, hl, -⟩ := hE
-      obtain ⟨v, rfl⟩ := LoweredExpr.eq_val_of_map_val_append hl
-      exact absurd rfl (hv' v)
-  | _ => cases Ki <;> simp_all [EctxItem.fill, LoweredExpr.toOutcome?]
+    {σ σ' : State} (h : HeadStep (Ki.fill e) σ e' σ') : e.toOutcome?.isSome :=
+  h.isSome_toOutcome?_of_mem_holes e (EctxItem.mem_holes_fill Ki e)
 
 /--
 Observations, which iris-lean uses to support *prophecy variables*: a proof technique for programs
